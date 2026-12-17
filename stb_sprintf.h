@@ -498,7 +498,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
       // get the field width
       if (f[0] == '*') {
-         fw = va_arg(va, stbsp__uint32);
+         fw = va_arg(va, int);
+         fl |= (fw < 0) ? STBSP__LEFTJUST : 0;
+         fw = (fw < 0 && fw >= -0x7fffffff) ? -fw : fw;
          ++f;
       } else {
          while ((f[0] >= '0') && (f[0] <= '9')) {
