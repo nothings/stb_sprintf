@@ -737,6 +737,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                pr = l - 1;
             else if (pr)
                --pr; // when using %e, there is one digit before the decimal
+            pr = (fl & STBSP__LEADING_0X) ? (stbsp__int32)n - 1 : pr;
             goto doexpfromg;
          }
          // this is the insane action to get the pr to match %g semantics for %f
@@ -745,6 +746,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          } else {
             pr = -dp + ((pr > (stbsp__int32)l) ? (stbsp__int32) l : pr);
          }
+         pr = (fl & STBSP__LEADING_0X) ? (stbsp__int32)n - dp : pr;
          goto dofloatfromg;
 
       case 'E': // float
