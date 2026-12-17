@@ -349,7 +349,7 @@ static void stbsp__write_digit_pair(char *Out, stbsp__uint32 pair)
 #endif
 }
 
-#if !defined(STBSP__BYTE_SCAN) || !defined(STB_SPRINTF_NOUNALIGNED)
+#ifndef STBSP__BYTE_SCAN
 static stbsp__uint32 stbsp__read32(char const *src)
 {
    stbsp__uint32 value;
@@ -1619,17 +1619,7 @@ static char *stbsp__clamp_callback(const char *buf, void *user, int len)
       char *const dest = c->buf;
       if (buf != dest)
       {
-         size_t i = 0;
-#ifndef STB_SPRINTF_NOUNALIGNED
-         for (; i + 4 <= copied; i += 4)
-         {
-            stbsp__write32(dest + i, stbsp__read32(buf + i));
-         }
-#endif
-         for (; i < copied; ++i)
-         {
-            dest[i] = buf[i];
-         }
+         stbsp__copy_bytes(dest, buf, (stbsp__uint32)copied);
       }
       c->buf = dest + copied;
       c->remaining -= copied;

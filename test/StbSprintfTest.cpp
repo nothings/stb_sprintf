@@ -913,6 +913,16 @@ void TestIssueCases(TestCases &Tests)
         Text[0] = Guard;
         Tests.Require(Print(Text, 0, "x") == 1 && Text[0] == Guard, "zero count with destination");
 
+        constexpr char Alphabet[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+        for (size_t Kept = 0; Kept < sizeof(Alphabet) - 1; ++Kept)
+        {
+            std::memset(Text, Guard, sizeof(Text));
+            const int Length = Print(Text + 1, Kept + 1, "%s", Alphabet);
+            Tests.Require(Length == static_cast<int>(sizeof(Alphabet) - 1) && Text[0] == Guard &&
+                          std::memcmp(Text + 1, Alphabet, Kept) == 0 && Text[Kept + 1] == '\0' &&
+                          Text[Kept + 2] == Guard, "snprintf partial chunk extent");
+        }
+
         char Direct[2 * STB_SPRINTF_MIN] = {};
         stbsp__context Context = {};
         Context.buf = Direct;
