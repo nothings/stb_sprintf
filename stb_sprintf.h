@@ -231,6 +231,10 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #endif
 #endif
 
+#if defined(_WIN64) || defined(__LP64__) || (defined(UINTPTR_MAX) && UINTPTR_MAX > 0xffffffffU)
+#define STBSP__64BIT
+#endif
+
 #ifndef STB_SPRINTF_MSVC_MODE // used for MSVC2013 and earlier (MSVC2015 matches GCC)
 #if defined(_MSC_VER) && (_MSC_VER < 1900)
 #define STB_SPRINTF_MSVC_MODE
@@ -357,6 +361,36 @@ static stbsp__uint32 stbsp__read32(char const *src)
 static void stbsp__write32(char *Out, stbsp__uint32 value)
 {
    stbsp__copy4(Out, (char const *)&value);
+}
+
+static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
+{
+#ifndef STB_SPRINTF_NOUNALIGNED
+#ifdef STBSP__64BIT
+   while (count >= 8)
+   {
+      stbsp__copy8(Out, src);
+      Out += 8;
+      src += 8;
+      count -= 8;
+   }
+   if (count >= 4)
+#else
+   while (count >= 4)
+#endif
+   {
+      stbsp__copy4(Out, src);
+      Out += 4;
+      src += 4;
+      count -= 4;
+   }
+#endif
+   while (count)
+   {
+      *Out++ = *src++;
+      --count;
+   }
+   return Out;
 }
 
 #undef stbsp__copy2
@@ -1386,19 +1420,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__int32 i;
             stbsp__cb_buf_clamp(i, n);
             n -= i;
-#ifndef STB_SPRINTF_NOUNALIGNED
-            while (i >= 4)
-            {
-               stbsp__write32(bf, stbsp__read32(s));
-               bf += 4;
-               s += 4;
-               i -= 4;
-            }
-#endif
-            while (i) {
-               *bf++ = *s++;
-               --i;
-            }
+            bf = stbsp__copy_bytes(bf, s, i);
+            s += i;
             stbsp__chk_cb_buf(zero_run == 0);
          }
 
@@ -2021,6 +2044,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 #endif // STB_SPRINTF_NOFLOAT
 
 // clean up
+#undef STBSP__64BIT
 #undef stbsp__copy8
 #undef stbsp__uint32
 #undef stbsp__int32
