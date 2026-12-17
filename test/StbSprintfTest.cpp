@@ -816,6 +816,11 @@ void TestIssueCases(TestCases &Tests)
     }
     if (Tests.WantsIssue(25))
     {
+        for (int Pad = 0; Pad < 24; ++Pad)
+        {
+            Tests.Compare(":%*s|%-*d|%0*d|%.*x|%.*f!", Pad + 1, "a", Pad + 2, -7,
+                          Pad + 2, -1, Pad + 1, 1u, Pad + 2, 1.25);
+        }
         Tests.Expect(std::string(15, ' ') + "1,234,567", "%'24d", 1234567);
         Tests.Expect("-1,234,567" + std::string(14, ' '), "%-'24d", -1234567);
         Tests.Expect(std::string(16, ' ') + "0000,001", "%'24.8d", 1);

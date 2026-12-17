@@ -367,6 +367,13 @@ static void stbsp__write32(char *Out, stbsp__uint32 value)
    stbsp__copy4(Out, (char const *)&value);
 }
 
+#if STBSP__WORD_BYTES == 8
+static void stbsp__write64(char *Out, stbsp__uint64 value)
+{
+   stbsp__copy8(Out, &value);
+}
+#endif
+
 static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
 {
 #ifndef STB_SPRINTF_NOUNALIGNED
@@ -394,6 +401,54 @@ static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
       --count;
    }
    return Out;
+}
+
+// Write whole repetitions of a four-byte pattern. The caller supplies the byte tail.
+static char *stbsp__fill_words(char *Out, stbsp__uint32 pattern, stbsp__uint32 count)
+{
+   stbsp__uint32 words = count / STBSP__WORD_BYTES;
+#if STBSP__WORD_BYTES == 8
+   stbsp__uint64 const pair = ((stbsp__uint64)pattern << 32) | pattern;
+#endif
+   while (words)
+   {
+#if STBSP__WORD_BYTES == 8
+      stbsp__write64(Out, pair);
+#else
+      stbsp__write32(Out, pattern);
+#endif
+      Out += STBSP__WORD_BYTES;
+      --words;
+   }
+#if STBSP__WORD_BYTES == 8
+   if (count & 4)
+   {
+      stbsp__write32(Out, pattern);
+      Out += 4;
+   }
+#endif
+   return Out;
+}
+
+static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count)
+{
+   stbsp__uint32 tail;
+#ifdef STB_SPRINTF_NOUNALIGNED
+   while (count && ((stbsp__uintptr)Out & (STBSP__WORD_BYTES - 1)))
+   {
+      *Out++ = value;
+      --count;
+   }
+#endif
+   Out = stbsp__fill_words(Out, (unsigned char)value * 0x01010101u, count);
+   // Count down so MSVC doesn't call memset for a one- to three-byte tail.
+   tail = count & 3;
+   while (tail)
+   {
+      --tail;
+      Out[tail] = value;
+   }
+   return Out + (count & 3);
 }
 
 #undef stbsp__copy2
@@ -1309,32 +1364,21 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
 
          // copy the spaces and/or zeros
-         if (fw + pr) {
+         if (fw + pr)
+         {
             stbsp__int32 i;
             stbsp__uint32 c;
 
-            // copy leading spaces (or when doing %8.4d stuff)
             if ((fl & STBSP__LEFTJUST) == 0)
-               while (fw > 0) {
+            {
+               while (fw > 0)
+               {
                   stbsp__cb_buf_clamp(i, fw);
                   fw -= i;
-                  while (i) {
-                     if ((((stbsp__uintptr)bf) & 3) == 0)
-                        break;
-                     *bf++ = ' ';
-                     --i;
-                  }
-                  while (i >= 4) {
-                     stbsp__write32(bf, 0x20202020);
-                     bf += 4;
-                     i -= 4;
-                  }
-                  while (i) {
-                     *bf++ = ' ';
-                     --i;
-                  }
+                  bf = stbsp__fill_chars(bf, ' ', i);
                   stbsp__chk_cb_buf(1);
                }
+            }
 
             // copy leader
             sn = lead + 1;
@@ -1365,39 +1409,30 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   cs = c + 1;
                }
             }
-            else
-            {
-               cs = pr;
-            }
             do
             {
                stbsp__cb_buf_clamp(i, pr);
                pr -= i;
-               if ((fl & STBSP__TRIPLET_COMMA) == 0) {
-                  while (i) {
-                     if ((((stbsp__uintptr)bf) & 3) == 0)
-                        break;
-                     *bf++ = '0';
+               if ((fl & STBSP__TRIPLET_COMMA) == 0)
+               {
+                  bf = stbsp__fill_chars(bf, '0', i);
+               }
+               else
+               {
+                  while (i)
+                  {
+                     if (cs == 0)
+                     {
+                        cs = c;
+                        *bf++ = stbsp__comma;
+                     }
+                     else
+                     {
+                        --cs;
+                        *bf++ = '0';
+                     }
                      --i;
                   }
-                  while (i >= 4) {
-                     stbsp__write32(bf, 0x30303030);
-                     bf += 4;
-                     i -= 4;
-                  }
-               }
-               while (i) {
-                  if (cs == 0)
-                  {
-                     cs = c;
-                     *bf++ = stbsp__comma;
-                  }
-                  else
-                  {
-                     --cs;
-                     *bf++ = '0';
-                  }
-                  --i;
                }
                stbsp__chk_cb_buf(1);
             } while (pr > 0);
@@ -1485,26 +1520,12 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
 #endif
 
-         // copy trailing zeros
-         while (tz) {
+         while (tz)
+         {
             stbsp__int32 i;
             stbsp__cb_buf_clamp(i, tz);
             tz -= i;
-            while (i) {
-               if ((((stbsp__uintptr)bf) & 3) == 0)
-                  break;
-               *bf++ = '0';
-               --i;
-            }
-            while (i >= 4) {
-               stbsp__write32(bf, 0x30303030);
-               bf += 4;
-               i -= 4;
-            }
-            while (i) {
-               *bf++ = '0';
-               --i;
-            }
+            bf = stbsp__fill_chars(bf, '0', i);
             stbsp__chk_cb_buf(1);
          }
 
@@ -1521,29 +1542,17 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__chk_cb_buf(1);
          }
 
-         // handle the left justify
          if (fl & STBSP__LEFTJUST)
-            if (fw > 0) {
-               while (fw) {
-                  stbsp__int32 i;
-                  stbsp__cb_buf_clamp(i, fw);
-                  fw -= i;
-                  while (i) {
-                     if ((((stbsp__uintptr)bf) & 3) == 0)
-                        break;
-                     *bf++ = ' ';
-                     --i;
-                  }
-                  while (i >= 4) {
-                     stbsp__write32(bf, 0x20202020);
-                     bf += 4;
-                     i -= 4;
-                  }
-                  while (i--)
-                     *bf++ = ' ';
-                  stbsp__chk_cb_buf(1);
-               }
+         {
+            while (fw > 0)
+            {
+               stbsp__int32 i;
+               stbsp__cb_buf_clamp(i, fw);
+               fw -= i;
+               bf = stbsp__fill_chars(bf, ' ', i);
+               stbsp__chk_cb_buf(1);
             }
+         }
          break;
 
       case 0:
