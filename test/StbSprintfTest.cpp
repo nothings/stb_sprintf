@@ -737,6 +737,8 @@ void TestIssueCases(TestCases &Tests)
     {
         Tests.Expect("0x1.0091177587f83p-1022", "%a", 2.23e-308);
         Tests.Expect("0x0.0000000000001p-1022", "%a", 0x1p-1074);
+        Tests.Expect("-0x1.123456789abcdp-83", "%a", -0x1.123456789abcdp-83);
+        Tests.Compare("%.12e|%.9g|%.8f", 1.23456789e-250, 1.23456789e250, 123.125);
     }
     if (Tests.WantsIssue(15))
     {

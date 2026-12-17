@@ -307,11 +307,13 @@ static void stbsp__lead_sign(stbsp__uint32 fl, char *sign)
 #if defined(__clang__) || defined(__GNUC__)
 #define stbsp__copy2(Out, Src) __builtin_memcpy((Out), (Src), 2)
 #define stbsp__copy4(Out, Src) __builtin_memcpy((Out), (Src), 4)
+#define stbsp__copy8(Out, Src) __builtin_memcpy((Out), (Src), 8)
 #elif defined(_MSC_VER)
 #include <string.h>
 #pragma intrinsic(memcpy)
 #define stbsp__copy2(Out, Src) memcpy((Out), (Src), 2)
 #define stbsp__copy4(Out, Src) memcpy((Out), (Src), 4)
+#define stbsp__copy8(Out, Src) memcpy((Out), (Src), 8)
 #else
 static void stbsp__copy4(char *Out, char const *src)
 {
@@ -319,6 +321,12 @@ static void stbsp__copy4(char *Out, char const *src)
    Out[1] = src[1];
    Out[2] = src[2];
    Out[3] = src[3];
+}
+
+static void stbsp__copy8(void *Out, void const *src)
+{
+   stbsp__copy4((char *)Out, (char const *)src);
+   stbsp__copy4((char *)Out + 4, (char const *)src + 4);
 }
 #endif
 
@@ -1643,13 +1651,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintf)(char * STBSP__RESTRICT buf, 
 
 #ifndef STB_SPRINTF_NOFLOAT
 
-// copies d to bits w/ strict aliasing (this compiles to nothing on /Ox)
-#define STBSP__COPYFP(dest, src)                   \
-   {                                               \
-      int cn;                                      \
-      for (cn = 0; cn < 8; cn++)                   \
-         ((char *)&dest)[cn] = ((char *)&src)[cn]; \
-   }
+// Transfer the double's representation without aliasing it through an integer pointer.
+#define STBSP__COPYFP(Out, Src) stbsp__copy8(&(Out), &(Src))
 
 // get float info
 static stbsp__int32 stbsp__real_to_parts(stbsp__int64 *bits, stbsp__int32 *expo, double value)
@@ -2018,6 +2021,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 #endif // STB_SPRINTF_NOFLOAT
 
 // clean up
+#undef stbsp__copy8
 #undef stbsp__uint32
 #undef stbsp__int32
 #undef stbsp__uint64
