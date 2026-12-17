@@ -859,6 +859,8 @@ void TestIssueCases(TestCases &Tests)
             Tests.Expect(Padded, "%'0*d", Width, 1);
             Tests.Expect(Padded, "%'.*o", Width, 1u);
             Tests.Expect("-" + Padded, "%'0*.0f", Width + 1, -1.0);
+            const std::string Spaces(Width - 1, ' ');
+            Tests.Expect(Spaces + "x|" + Padded + "|x" + Spaces, "%*s|%'0*d|%-*s", Width, "x", Width, 1, Width, "x");
         }
         stbsp_set_separators(',', '.');
     }

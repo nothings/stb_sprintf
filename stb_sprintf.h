@@ -433,9 +433,10 @@ static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
    return Out;
 }
 
-// Write whole repetitions of a four-byte pattern. The caller supplies the byte tail.
-static char *stbsp__fill_words(char *Out, stbsp__uint32 pattern, stbsp__uint32 count)
+// Share the four-byte pattern loop so Clang doesn't call memset separately for the tail.
+static char *stbsp__fill_pattern(char *Out, stbsp__uint32 pattern, stbsp__uint32 count)
 {
+   stbsp__uint32 tail = count & 3;
    stbsp__uint32 words = count / STBSP__WORD_BYTES;
 #if STBSP__WORD_BYTES == 8
    stbsp__uint64 const pair = ((stbsp__uint64)pattern << 32) | pattern;
@@ -457,12 +458,17 @@ static char *stbsp__fill_words(char *Out, stbsp__uint32 pattern, stbsp__uint32 c
       Out += 4;
    }
 #endif
-   return Out;
+   // Count down so MSVC keeps the last one to three bytes inline.
+   while (tail)
+   {
+      --tail;
+      Out[tail] = ((char const *)&pattern)[tail];
+   }
+   return Out + (count & 3);
 }
 
 static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count)
 {
-   stbsp__uint32 tail;
 #ifdef STB_SPRINTF_NOUNALIGNED
    while (count && ((stbsp__uintptr)Out & (STBSP__WORD_BYTES - 1)))
    {
@@ -470,15 +476,7 @@ static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count)
       --count;
    }
 #endif
-   Out = stbsp__fill_words(Out, (unsigned char)value * 0x01010101u, count);
-   // Count down so MSVC doesn't call memset for a one- to three-byte tail.
-   tail = count & 3;
-   while (tail)
-   {
-      --tail;
-      Out[tail] = value;
-   }
-   return Out + (count & 3);
+   return stbsp__fill_pattern(Out, (unsigned char)value * 0x01010101u, count);
 }
 
 // A comma can occupy any of the four byte positions in the repeating group.
@@ -486,7 +484,6 @@ static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint
 {
    stbsp__uint32 pattern = 0x30303030;
    char *const digits = (char *)&pattern;
-   stbsp__uint32 tail;
 #ifdef STB_SPRINTF_NOUNALIGNED
    while (count && ((stbsp__uintptr)Out & (STBSP__WORD_BYTES - 1)))
    {
@@ -496,14 +493,7 @@ static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint
    }
 #endif
    digits[comma] = stbsp__comma;
-   Out = stbsp__fill_words(Out, pattern, count);
-   tail = count & 3;
-   while (tail)
-   {
-      --tail;
-      Out[tail] = digits[tail];
-   }
-   return Out + (count & 3);
+   return stbsp__fill_pattern(Out, pattern, count);
 }
 
 #undef stbsp__copy2
