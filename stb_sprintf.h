@@ -661,10 +661,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
 #ifdef STB_SPRINTF_MSVC_MODE
          *s++ = '0';
-         *s++ = 'x';
+         *s++ = h[16];
 #else
          lead[1 + lead[0]] = '0';
-         lead[2 + lead[0]] = 'x';
+         lead[2 + lead[0]] = h[16];
          lead[0] += 2;
 #endif
          *s++ = h[(n64 >> 60) & 15];
