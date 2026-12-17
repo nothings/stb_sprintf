@@ -796,6 +796,15 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("-001::42", "%04hhd:%.0hu:%d", 255, 65536, 42);
         Tests.Expect("a", "%c", 0x161);
     }
+    if (Tests.WantsIssue(33))
+    {
+        alignas(4) const char Format[] = "%s %d %d";
+        alignas(4) const char Literal[] = "0123456789abcdef01234567";
+        Tests.Expect("123 1 2", Format, "123", 1, 2);
+        Tests.Expect(Literal, Literal);
+        Tests.Expect(Literal + 1, Literal + 1);
+        Tests.Expect("abcd%efgh", "abcd%%efgh");
+    }
     if (Tests.WantsIssue(34))
     {
         static_assert(sizeof(stbsp__uintptr) >= sizeof(void *), "Pointer values must not be truncated");
