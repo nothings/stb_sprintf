@@ -225,12 +225,6 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #endif
 #endif
 
-#ifdef STB_SPRINTF_NOUNALIGNED // define this before inclusion to force stbsp_sprintf to always use aligned accesses
-#define STBSP__UNALIGNED(code)
-#else
-#define STBSP__UNALIGNED(code) code
-#endif
-
 #ifndef STB_SPRINTF_NOFLOAT
 // internal float utility functions
 static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, char *out, stbsp__int32 *decimal_pos, double value, stbsp__uint32 frac_digits);
@@ -307,6 +301,30 @@ static void stbsp__lead_sign(stbsp__uint32 fl, char *sign)
 #endif
 #endif
 
+#if !defined(STBSP__BYTE_SCAN) || !defined(STB_SPRINTF_NOUNALIGNED)
+// Only the local word is naturally aligned. The compiler can combine these
+// byte accesses where the target supports unaligned transfers.
+static stbsp__uint32 stbsp__read32(char const *src)
+{
+   stbsp__uint32 value;
+   char *bytes = (char *)&value;
+   bytes[0] = src[0];
+   bytes[1] = src[1];
+   bytes[2] = src[2];
+   bytes[3] = src[3];
+   return value;
+}
+
+static void stbsp__write32(char *out, stbsp__uint32 value)
+{
+   char const *bytes = (char const *)&value;
+   out[0] = bytes[0];
+   out[1] = bytes[1];
+   out[2] = bytes[2];
+   out[3] = bytes[3];
+}
+#endif
+
 static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
 {
    char const *sn = s;
@@ -326,7 +344,7 @@ static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
 
    // An aligned word can include bytes after the terminator but cannot straddle a page.
    while (limit >= 4) {
-      stbsp__uint32 v = *(stbsp__uint32 *)sn;
+      stbsp__uint32 v = stbsp__read32(sn);
       // bit hack to find if there's a 0 byte in there
       if ((v - 0x01010101) & (~v) & 0x80808080UL)
          break;
@@ -418,7 +436,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             // Using the 'hasless' trick:
             // https://graphics.stanford.edu/~seander/bithacks.html#HasLessInWord
             stbsp__uint32 v, c;
-            v = *(stbsp__uint32 *)f;
+            v = stbsp__read32(f);
             c = (~v) & 0x80808080;
             if (((v ^ 0x25252525) - 0x01010101) & c)
                goto schk1;
@@ -427,17 +445,13 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             if (callback)
                if ((STB_SPRINTF_MIN - (int)(bf - buf)) < 4)
                   goto schk1;
-            #ifdef STB_SPRINTF_NOUNALIGNED
-                if(((stbsp__uintptr)bf) & 3) {
-                    bf[0] = f[0];
-                    bf[1] = f[1];
-                    bf[2] = f[2];
-                    bf[3] = f[3];
-                } else
-            #endif
+#ifdef STB_SPRINTF_NOUNALIGNED
+            if ((stbsp__uintptr)bf & 3)
             {
-                *(stbsp__uint32 *)bf = v;
+               goto schk1;
             }
+#endif
+            stbsp__write32(bf, v);
             bf += 4;
             f += 4;
          }
@@ -1378,12 +1392,15 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__int32 i;
             stbsp__cb_buf_clamp(i, n);
             n -= i;
-            STBSP__UNALIGNED(while (i >= 4) {
-               *(stbsp__uint32 volatile *)bf = *(stbsp__uint32 volatile *)s;
+#ifndef STB_SPRINTF_NOUNALIGNED
+            while (i >= 4)
+            {
+               stbsp__write32(bf, stbsp__read32(s));
                bf += 4;
                s += 4;
                i -= 4;
-            })
+            }
+#endif
             while (i) {
                *bf++ = *s++;
                --i;
@@ -1984,7 +2001,6 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 #undef stbsp__int32
 #undef stbsp__uint64
 #undef stbsp__int64
-#undef STBSP__UNALIGNED
 #undef STBSP__BYTE_SCAN
 
 #endif // STB_SPRINTF_IMPLEMENTATION

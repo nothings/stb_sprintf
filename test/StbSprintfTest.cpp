@@ -812,6 +812,16 @@ void TestIssueCases(TestCases &Tests)
         TestPointer(Tests, std::numeric_limits<uintptr_t>::max());
         TestPointer(Tests, reinterpret_cast<uintptr_t>(&Tests));
     }
+    if (Tests.WantsIssue(40))
+    {
+        alignas(4) const char Source[] = "xxxhello";
+        alignas(4) const char Format[] = "xxx%s/%s";
+        Tests.Expect("hello/world", Format + 3, Source + 3, "world");
+        for (int Offset = 0; Offset < 4; ++Offset)
+        {
+            Tests.Compare("prefix:%s/%s:tail", Source + Offset, Source + 3 - Offset);
+        }
+    }
     if (Tests.WantsIssue(46))
     {
         Tests.Expect("abc", "abc%\0more");

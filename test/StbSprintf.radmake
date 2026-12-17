@@ -12,12 +12,17 @@ namedblock correctness
 linux64exe StbSprintfTestLinux
     addblock correctness
     cppflags -fno-sized-deallocation    # LinuxOnWin's libstdc++ only exports unsized delete.
+linux64exe StbSprintfConfigLinux
+    StbSprintfConfig.c
 linux64exe StbSprintfSpeedLinux
     StbSprintfSpeed.c
 
 win64exe StbSprintfTestClang.exe
     set toolchain clang
     addblock correctness
+win64exe StbSprintfConfigClang.exe
+    set toolchain clang
+    StbSprintfConfig.c
 win64exe StbSprintfSpeedClang.exe
     set toolchain clang
     StbSprintfSpeed.c
@@ -25,6 +30,9 @@ win64exe StbSprintfSpeedClang.exe
 win64exe StbSprintfTestMSVC.exe
     set toolchain msvc
     addblock correctness
+win64exe StbSprintfConfigMSVC.exe
+    set toolchain msvc
+    StbSprintfConfig.c
 win64exe StbSprintfSpeedMSVC.exe
     set toolchain msvc
     StbSprintfSpeed.c

@@ -1,6 +1,7 @@
 """Build in a fresh temporary directory, then run from any working directory.
 
-  python test/Run.py                         Non-timed checks for both programs
+  python test/Run.py                         Non-timed checks for all programs
+  python test/Run.py config                  Standalone C configuration checks
   python test/Run.py --smoke                 API and one exponent per numeric path
   python test/Run.py --vectors               Fixed examples only, no sweeps
   python test/Run.py --issue 18              Regressions for one GitHub issue
@@ -67,7 +68,7 @@ def build_and_run(folder, env, filename, args):
     subprocess.run(command, cwd=folder, env=env, check=True, timeout=30, stdin=subprocess.DEVNULL)
     print("Running", exe.name, *args, flush=True)
     # A timed run can request 1000 ms for each of two printers on all 19 rows.
-    timeout = 5 if cpp or "--check" in args else 45
+    timeout = 45 if filename == "StbSprintfSpeed.c" and "--check" not in args else 5
     if "--full" in args:
         timeout = None
     return subprocess.run([exe, *args], cwd=folder, env=env, timeout=timeout, stdin=subprocess.DEVNULL).returncode
@@ -82,7 +83,10 @@ def main(args):
         folder = Path(build)
         if args[:1] == ["speed"]:
             return build_and_run(folder, env, "StbSprintfSpeed.c", args[1:])
-        if not args:
+        if not args or args == ["config"]:
+            status = build_and_run(folder, env, "StbSprintfConfig.c", [])
+            if status or args:
+                return status
             status = build_and_run(folder, env, "StbSprintfSpeed.c", ["--check"])
             if status:
                 return status
