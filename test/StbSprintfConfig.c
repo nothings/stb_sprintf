@@ -45,8 +45,35 @@ static int check_string_copies(void)
     return 0;
 }
 
+#define STB_TEST_STRING_LITERAL(x) #x
+#define STB_TEST_STRING(x) STB_TEST_STRING_LITERAL(x)
+
+static int check_restricted_buffers(void)
+{
+    char Storage[64] = "%s:%s";
+    char *Out = Storage + 16;
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
+    const char *Qualifier = "restrict";
+#else
+    const char *Qualifier = "";
+#endif
+    if (strcmp(STB_TEST_STRING(STBSP__RESTRICT), Qualifier) != 0)
+    {
+        fputs("Incorrect format qualifier for this language mode\n", stderr);
+        return 1;
+    }
+    // The read-only strings may alias each other. Only the output needs separate storage.
+    if (stbsp_snprintf(Out, 48, Storage, Storage, Storage) != 11 || strcmp(Out, "%s:%s:%s:%s") != 0)
+    {
+        fputs("Formatting into a disjoint slice failed\n", stderr);
+        return 1;
+    }
+    puts("#22: language qualifier and disjoint output OK");
+    return 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    return check_string_copies();
+    return check_string_copies() || check_restricted_buffers();
 }

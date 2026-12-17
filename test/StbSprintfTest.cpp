@@ -727,6 +727,11 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("4294967313 2 -3", "%ji %zi %ti", intmax_t(4294967313LL), SignedSize(2), ptrdiff_t(-3));
         Tests.Compare("%zu %td", size_t(1234), ptrdiff_t(-56));
     }
+    if (Tests.WantsIssue(22))
+    {
+        const char Format[] = "%s/%s";
+        Tests.Expect("%s/%s/%s/%s", Format, Format, Format);
+    }
     if (Tests.WantsIssue(23) || Tests.WantsIssue(39))
     {
         Tests.Compare("%.*s", -10, "not truncated");
