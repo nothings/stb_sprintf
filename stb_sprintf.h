@@ -762,10 +762,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          tail[0] = 0;
          stbsp__lead_sign(fl, lead);
          if (dp == STBSP__SPECIAL) {
-            s = (char *)sn;
-            cs = 0;
-            pr = 0;
-            goto scopy;
+            goto flt_special;
          }
          s = num + 64;
          // handle leading chars
@@ -831,6 +828,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          tail[0] = 0;
          stbsp__lead_sign(fl, lead);
          if (dp == STBSP__SPECIAL) {
+         flt_special:
+            fl &= ~STBSP__LEADINGZERO;
             s = (char *)sn;
             cs = 0;
             pr = 0;
