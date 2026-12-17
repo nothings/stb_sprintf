@@ -390,9 +390,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       stbsp__int32 fw, pr, tz;
       stbsp__uint32 fl;
       char const *length;
+      stbsp__uint32 zero_run = 0;
 #ifndef STB_SPRINTF_NOFLOAT
       stbsp__uint32 zero_at = 0;
-      stbsp__uint32 zero_run = 0;
       int bGroupedZeros = 0;
 #endif
 
@@ -1341,7 +1341,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__chk_cb_buf(1);
          }
 
-         // Copy the string, splitting fixed-point numbers at the implied zeros.
+         // Only the last segment of the string may flush with one byte left.
          n = l;
 #ifndef STB_SPRINTF_NOFLOAT
          if (zero_run)
@@ -1368,7 +1368,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                *bf++ = *s++;
                --i;
             }
-            stbsp__chk_cb_buf(1);
+            stbsp__chk_cb_buf(zero_run == 0);
          }
 
 #ifndef STB_SPRINTF_NOFLOAT
@@ -1386,7 +1386,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   --zero_run;
                   --i;
                }
-               stbsp__chk_cb_buf(1);
+               stbsp__chk_cb_buf(n == 0);
             }
             goto copy_segment;
          }

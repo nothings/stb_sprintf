@@ -73,6 +73,12 @@ struct Capture
         State.Next ^= 1;
         return State.Chunks[State.Next];
     }
+
+    static char *CollectAndStop(const char *Data, void *User, int Length)
+    {
+        Collect(Data, User, Length);
+        return nullptr;
+    }
 };
 
 struct TestCases
@@ -194,6 +200,16 @@ struct TestCases
         va_start(Args, Format);
         CheckOutput(Expected, nullptr, {}, Format, Args);
         va_end(Args);
+    }
+
+    void ExpectFirstChunk(const std::string &Expected, const char *Format, ...)
+    {
+        Capture State;
+        va_list Args;
+        va_start(Args, Format);
+        const int Written = stbsp_vsprintfcb(Capture::CollectAndStop, &State, State.Chunks[0], Format, Args);
+        va_end(Args);
+        Require(State.bValid && Written == State.Size && std::string(State.Bytes, State.Size) == Expected, Format);
     }
 
     void Known(const char *Issue, const std::string &Expected, const std::string &Alternate, const char *Format, ...)
@@ -671,6 +687,13 @@ void TestIssueCases(TestCases &Tests)
     }
     if (Tests.WantsIssue(9))
     {
+        // Leave one byte free just before or after the implied zeros, then at a field boundary.
+        const std::string Padding(STB_SPRINTF_MIN - 4, ' ');
+        Tests.ExpectFirstChunk(Padding + "x0.0", "%*s%.6f", STB_SPRINTF_MIN - 3, "x", 0.000125);
+        Tests.ExpectFirstChunk(Padding + "123,", "%s%'.0f", Padding.c_str(), 123000.0);
+        Tests.ExpectFirstChunk(Padding + "0.01", "%s%.4f", Padding.c_str(), 0.0125);
+        Tests.ExpectFirstChunk(Padding + "0.0", "%s%.1f%c", Padding.c_str(), 0.000125, '!');
+
         const double Largest = std::numeric_limits<double>::max();
         char Digits[310];
         const int Count = stbsp_snprintf(Digits, sizeof(Digits), "%.0f", Largest);
