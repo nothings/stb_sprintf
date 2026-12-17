@@ -836,7 +836,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          if (dp == STBSP__SPECIAL) {
          flt_special:
             fl &= ~STBSP__LEADINGZERO;
-            s = (char *)sn;
+            s = (char *)sn + ((f[0] >= 'A' && f[0] <= 'Z') ? l : 0);
             cs = 0;
             pr = 0;
             goto scopy;
@@ -1735,7 +1735,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 
    if (expo == 2047) // is nan or inf?
    {
-      *start = (bits & ((((stbsp__uint64)1) << 52) - 1)) ? "NaN" : "Inf";
+      *start = (bits & ((((stbsp__uint64)1) << 52) - 1)) ? "nanNAN" : "infINF";
       *decimal_pos = STBSP__SPECIAL;
       *len = 3;
       return ng;
