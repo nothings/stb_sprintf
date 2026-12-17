@@ -510,7 +510,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       if (f[0] == '.') {
          ++f;
          if (f[0] == '*') {
-            pr = va_arg(va, stbsp__uint32);
+            pr = va_arg(va, int);
+            pr = (pr < 0) ? -1 : pr;
             ++f;
          } else {
             pr = 0;
