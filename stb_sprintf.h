@@ -1310,12 +1310,12 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          // fall through
       case 'i':
       case 'd': // integer
-         // get the integer and abs it
+         // Use unsigned subtraction so the magnitude of the signed minimum fits.
          if (fl & STBSP__INTMAX) {
             stbsp__int64 i64 = va_arg(va, stbsp__int64);
             n64 = (stbsp__uint64)i64;
             if ((f[0] != 'u') && (i64 < 0)) {
-               n64 = (stbsp__uint64)-i64;
+               n64 = 0ULL - (stbsp__uint64)i64;
                fl |= STBSP__NEGATIVE;
             }
          } else {
@@ -1326,7 +1326,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             }
             n64 = (stbsp__uint32)i;
             if ((f[0] != 'u') && (i < 0)) {
-               n64 = (stbsp__uint32)-i;
+               n64 = 0u - (stbsp__uint32)i;
                fl |= STBSP__NEGATIVE;
             }
          }

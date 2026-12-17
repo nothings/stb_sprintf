@@ -1059,6 +1059,16 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("abc", "abc%05");
         Tests.Expect("abc", "abc%ll");
     }
+    // nothings/stb#1725: -fsanitize=signed-integer-overflow catches overflow even when the digits match.
+    if (Tests.WantsIssue(1725))
+    {
+        constexpr int MinInt = std::numeric_limits<int>::min();
+        constexpr long long MinLongLong = std::numeric_limits<long long>::min();
+        Tests.Expect("-2147483648", "%d", MinInt);
+        Tests.Expect("-9223372036854775808", "%lld", MinLongLong);
+        Tests.Expect("-2,147,483,648|-9,223,372,036,854,775,808", "%'i|%'lli", MinInt, MinLongLong);
+        Tests.Compare("%i|%lli", MinInt + 1, MinLongLong + 1);
+    }
 }
 
 // The decimal converter promises round trips, not digit-for-digit equality
