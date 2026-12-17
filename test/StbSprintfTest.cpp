@@ -721,11 +721,13 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("12,345,678.00390625", "%'.8f", 12345678.00390625);
         stbsp_set_separators('_', ',');
         Tests.Expect("1_000_000,00 10_000_000,00 100_000_000,00", "%'.2f %'.2f %'.2f", 1e6, 1e7, 1e8);
-        for (int Offset = 0; Offset < 4; ++Offset)
+        for (int Offset = 0; Offset < 8; ++Offset)
         {
             const std::string Prefix(Offset, 'x');
             Tests.Expect(Prefix + "1_000_000_000_000_000_000,00|0,000000000000125!", "%s%'.2f|%'.15f!",
                          Prefix.c_str(), 1e18, 1.25e-13);
+            Tests.Expect(Prefix + "10_000_000_000_000_000_000|100_000_000_000_000_000_000", "%s%'.0f|%'.0f",
+                         Prefix.c_str(), 1e19, 1e20);
         }
         stbsp_set_separators(',', '.');
         Tests.Expect("11111111,11111111,11111111,11111111,11111111,11111111,11111111,11111111",

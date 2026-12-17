@@ -451,6 +451,32 @@ static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count)
    return Out + (count & 3);
 }
 
+#ifndef STB_SPRINTF_NOFLOAT
+static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint32 count)
+{
+   stbsp__uint32 pattern = 0x30303030;
+   char *const digits = (char *)&pattern;
+   stbsp__uint32 tail;
+#ifdef STB_SPRINTF_NOUNALIGNED
+   while (count && ((stbsp__uintptr)Out & (STBSP__WORD_BYTES - 1)))
+   {
+      *Out++ = comma == 0 ? stbsp__comma : '0';
+      comma = (comma - 1) & 3;
+      --count;
+   }
+#endif
+   digits[comma] = stbsp__comma;
+   Out = stbsp__fill_words(Out, pattern, count);
+   tail = count & 3;
+   while (tail)
+   {
+      --tail;
+      Out[tail] = digits[tail];
+   }
+   return Out + (count & 3);
+}
+#endif
+
 #undef stbsp__copy2
 #undef stbsp__copy4
 
@@ -1478,42 +1504,17 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             while (zero_run)
             {
                stbsp__int32 i;
-               stbsp__uint32 pattern = 0x30303030;
-               char *digits = (char *)&pattern;
-               stbsp__uint32 zeros;
                stbsp__cb_buf_clamp(i, zero_run);
-#ifdef STB_SPRINTF_NOUNALIGNED
-               while (i && ((stbsp__uintptr)bf & 3))
-               {
-                  *bf++ = bGroupedZeros && (zero_run & 3) == 0 ? stbsp__comma : '0';
-                  --zero_run;
-                  --i;
-               }
-#endif
                if (bGroupedZeros)
                {
                   // Count from the decimal point to resume a group split across callbacks.
-                  digits[zero_run & 3] = stbsp__comma;
+                  bf = stbsp__fill_zero_groups(bf, zero_run & 3, i);
+               }
+               else
+               {
+                  bf = stbsp__fill_chars(bf, '0', i);
                }
                zero_run -= i;
-               // Keep the word in a register even though the tail uses the pattern's address.
-               zeros = pattern;
-               while (i >= 4)
-               {
-                  stbsp__write32(bf, zeros);
-                  bf += 4;
-                  i -= 4;
-               }
-               if (i >= 2)
-               {
-                  bf[0] = digits[0];
-                  bf[1] = digits[1];
-               }
-               if (i & 1)
-               {
-                  bf[i - 1] = digits[i - 1];
-               }
-               bf += i;
                stbsp__chk_cb_buf(n == 0);
             }
             goto copy_segment;
