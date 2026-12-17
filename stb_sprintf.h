@@ -746,8 +746,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 #endif
          *s++ = h[(n64 >> 60) & 15];
          n64 <<= 4;
-         if (pr)
+         if (pr || (fl & STBSP__LEADING_0X))
+         {
             *s++ = stbsp__period;
+         }
          sn = s;
 
          // print the bits
@@ -842,8 +844,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          // handle leading chars
          *s++ = sn[0];
 
-         if (pr)
+         if (pr || (fl & STBSP__LEADING_0X))
+         {
             *s++ = stbsp__period;
+         }
 
          // handle after decimal
          if ((l - 1) > (stbsp__uint32)pr)
@@ -917,8 +921,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__int32 i;
             // handle 0.000*000xxxx
             *s++ = '0';
-            if (pr)
+            if (pr || (fl & STBSP__LEADING_0X))
+            {
                *s++ = stbsp__period;
+            }
             n = -dp;
             if ((stbsp__int32)n > pr)
                n = pr;
@@ -989,7 +995,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   }
                }
                cs = (int)(s - (num + 64)) + (3 << 24); // cs is how many tens
-               if (pr) {
+               if (pr || (fl & STBSP__LEADING_0X))
+               {
                   *s++ = stbsp__period;
                   tz = pr;
                }
@@ -1008,8 +1015,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   }
                }
                cs = (int)(s - (num + 64)) + (3 << 24); // cs is how many tens
-               if (pr)
+               if (pr || (fl & STBSP__LEADING_0X))
+               {
                   *s++ = stbsp__period;
+               }
                if ((l - dp) > (stbsp__uint32)pr)
                   l = pr + dp;
                while (n < l) {
@@ -1179,6 +1188,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                pr = 0;
             else if (pr == -1)
                pr = 1;
+            // A metric integer uses the float formatter but has no alternate form.
+            fl &= ~STBSP__LEADING_0X;
             fv = (double)(stbsp__int64)n64;
             goto doafloat;
          }

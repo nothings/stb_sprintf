@@ -680,9 +680,20 @@ void TestIssueCases(TestCases &Tests)
     {
         Tests.Expect("1.23400", "%#g", 1.234);
         Tests.Expect("1.00000e-09", "%#g", 1e-9);
-        Tests.Known("#19", "1.", "1", "%#.0f", 1.0);
-        Tests.Known("#19", "1.e+00", "1e+00", "%#.0e", 1.0);
-        Tests.Known("#19", "0x1.p+0", "0x1p+0", "%#.0a", 1.0);
+        Tests.Expect("1.", "%#.0f", 1.0);
+        Tests.Expect("0.", "%#.0F", 0.125);
+        Tests.Expect("+000001.", "%#+08.0f", 1.0);
+        Tests.Expect("1.e+00", "%#.0e", 1.0);
+        Tests.Expect("0x1.p+0", "%#.0a", 1.0);
+        Tests.Expect("0X0.P+0", "%#.0A", 0.0);
+        Tests.Expect("1.", "%#.1g", 1.0);
+        Tests.Expect("1.E-09", "%#.1G", 1e-9);
+        Tests.Expect("1 1e+00 0x1p+0", "%.0f %.0e %.0a", 1.0, 1.0, 1.0);
+        Tests.Expect("1 bytes", "%#$$$dbytes", 1);
+        Tests.Expect("inf NAN", "%#.0f %#.0A", Infinity, Nan);
+        stbsp_set_separators(' ', ',');
+        Tests.Expect("1 000, 1,E+00", "%#'.0f %#.0E", 1000.0, 1.0);
+        stbsp_set_separators(',', '.');
         Tests.Expect("nan", "%.1g", Nan);
         Tests.Expect("inf", "%.2g", Infinity);
     }
