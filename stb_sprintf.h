@@ -322,10 +322,20 @@ static void stbsp__lead_sign(stbsp__uint32 fl, char *sign)
    }
 }
 
-static STBSP__ASAN stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
-{
-   char const * sn = s;
+// ASan tracks the end of each string object, not just the end of its page.
+#if defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__
+#define STBSP__BYTE_SCAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define STBSP__BYTE_SCAN
+#endif
+#endif
 
+static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
+{
+   char const *sn = s;
+
+#ifndef STBSP__BYTE_SCAN
    // get up to 4-byte alignment
    for (;;) {
       if (((stbsp__uintptr)sn & 3) == 0)
@@ -338,11 +348,7 @@ static STBSP__ASAN stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uin
       --limit;
    }
 
-   // scan over 4 bytes at a time to find terminating 0
-   // this will intentionally scan up to 3 bytes past the end of buffers,
-   // but becase it works 4B aligned, it will never cross page boundaries
-   // (hence the STBSP__ASAN markup; the over-read here is intentional
-   // and harmless)
+   // An aligned word can include bytes after the terminator but cannot straddle a page.
    while (limit >= 4) {
       stbsp__uint32 v = *(stbsp__uint32 *)sn;
       // bit hack to find if there's a 0 byte in there
@@ -352,9 +358,10 @@ static STBSP__ASAN stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uin
       sn += 4;
       limit -= 4;
    }
+#endif
 
-   // handle the last few characters to find actual size
-   while (limit && *sn) {
+   while (limit && *sn)
+   {
       ++sn;
       --limit;
    }
@@ -1990,6 +1997,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 #undef stbsp__uint64
 #undef stbsp__int64
 #undef STBSP__UNALIGNED
+#undef STBSP__BYTE_SCAN
 
 #endif // STB_SPRINTF_IMPLEMENTATION
 

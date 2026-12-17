@@ -641,6 +641,20 @@ void TestIssueCases(TestCases &Tests)
         const int Length = stbsp_snprintf(Text + 2, 0, "7 chars");
         Tests.Require(Length == 7 && std::memcmp(Text, "ok", 3) == 0, "#4 zero-length append");
     }
+    if (Tests.WantsIssue(5))
+    {
+        // Use /fsanitize=address or -fsanitize=address to check the exact object bounds.
+        alignas(4) const char Empty[] = "";
+        alignas(4) const char Word[] = "abcd";
+        alignas(4) const char Field[] = { 'a', 'b', 'c', 'd', 'e' };
+        alignas(4) const char Format[] = "%s!";
+        alignas(4) const char Bounded[] = "%.*s   ";
+        Tests.Expect("!", Format, Empty);
+        Tests.Expect("abcd!", Format, Word);
+        Tests.Expect("bcd!", Format, Word + 1);
+        Tests.Expect("abcde   ", Bounded, 5, Field);
+        Tests.Expect("   ", Bounded, 0, Field);
+    }
     if (Tests.WantsIssue(10))
     {
         Tests.Expect("001", "%#.3o", 1u);
