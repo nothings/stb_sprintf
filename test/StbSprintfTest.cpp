@@ -939,20 +939,25 @@ void TestIssueCases(TestCases &Tests)
     }
     if (Tests.WantsIssue(42))
     {
-        alignas(4) char Odd[66];
-        std::memset(Odd, Guard, sizeof(Odd));
-        for (unsigned Pair = 0; Pair < 100; ++Pair)
+        alignas(4) char Scratch[66];
+        for (int Offset = 1; Offset <= 4; ++Offset)
         {
-            stbsp__write_digit_pair(Odd + 1, Pair);
-            Tests.Require(Odd[0] == Guard && Odd[1] == '0' + static_cast<int>(Pair / 10) &&
-                          Odd[2] == '0' + static_cast<int>(Pair % 10) && Odd[3] == Guard, "odd digit pair");
+            std::memset(Scratch, Guard, sizeof(Scratch));
+            char *const Out = Scratch + Offset;
+            for (unsigned Pair = 0; Pair < 100; ++Pair)
+            {
+                stbsp__write_digit_pair(Out, Pair);
+                Tests.Require(Out[-1] == Guard && Out[0] == '0' + static_cast<int>(Pair / 10) &&
+                              Out[1] == '0' + static_cast<int>(Pair % 10) && Out[2] == Guard, "digit pair extent");
+            }
         }
         const char *Digits = nullptr;
         unsigned Length = 0;
         int Decimal = 0;
-        stbsp__real_to_str(&Digits, &Length, Odd + 1, &Decimal, 525.25, 2);
+        stbsp__real_to_str(&Digits, &Length, Scratch + 1, &Decimal, 525.25, 2);
         Tests.Require(Length == 5 && Decimal == 3 && std::memcmp(Digits, "52525", 5) == 0 &&
-                      Odd[0] == Guard && Odd[65] == Guard, "odd decimal scratch");
+                      Scratch[0] == Guard && Scratch[65] == Guard, "odd decimal scratch");
+        Tests.Compare("%u|%.4f", 100000001u, 100000001.0625);
         Tests.Compare("x%025llu|%-29.10f|%20d", 18446744073709551615ULL, 0.125, -12);
     }
     if (Tests.WantsIssue(46))

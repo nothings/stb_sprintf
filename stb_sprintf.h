@@ -249,17 +249,6 @@ static stbsp__int32 stbsp__real_to_parts(stbsp__int64 *bits, stbsp__int32 *expo,
 static char stbsp__period = '.';
 static char stbsp__comma = ',';
 
-static void stbsp__write_digit_pair(char *out, stbsp__uint32 pair)
-{
-   static char const digits[] =
-      "00010203040506070809101112131415161718192021222324"
-      "25262728293031323334353637383940414243444546474849"
-      "50515253545556575859606162636465666768697071727374"
-      "75767778798081828384858687888990919293949596979899";
-   out[0] = digits[pair * 2];
-   out[1] = digits[pair * 2 + 1];
-}
-
 STBSP__PUBLICDEF void STB_SPRINTF_DECORATE(set_separators)(char pcomma, char pperiod)
 {
    stbsp__period = pperiod;
@@ -316,10 +305,12 @@ static void stbsp__lead_sign(stbsp__uint32 fl, char *sign)
 
 // A fixed-size copy can use a word transfer without promising alignment.
 #if defined(__clang__) || defined(__GNUC__)
+#define stbsp__copy2(Out, Src) __builtin_memcpy((Out), (Src), 2)
 #define stbsp__copy4(Out, Src) __builtin_memcpy((Out), (Src), 4)
 #elif defined(_MSC_VER)
 #include <string.h>
 #pragma intrinsic(memcpy)
+#define stbsp__copy2(Out, Src) memcpy((Out), (Src), 2)
 #define stbsp__copy4(Out, Src) memcpy((Out), (Src), 4)
 #else
 static void stbsp__copy4(char *Out, char const *src)
@@ -330,6 +321,21 @@ static void stbsp__copy4(char *Out, char const *src)
    Out[3] = src[3];
 }
 #endif
+
+static void stbsp__write_digit_pair(char *Out, stbsp__uint32 pair)
+{
+   static char const digits[] =
+      "00010203040506070809101112131415161718192021222324"
+      "25262728293031323334353637383940414243444546474849"
+      "50515253545556575859606162636465666768697071727374"
+      "75767778798081828384858687888990919293949596979899";
+#if defined(stbsp__copy2) && !defined(STB_SPRINTF_NOUNALIGNED)
+   stbsp__copy2(Out, digits + pair * 2);
+#else
+   Out[0] = digits[pair * 2];
+   Out[1] = digits[pair * 2 + 1];
+#endif
+}
 
 #if !defined(STBSP__BYTE_SCAN) || !defined(STB_SPRINTF_NOUNALIGNED)
 static stbsp__uint32 stbsp__read32(char const *src)
@@ -345,6 +351,7 @@ static void stbsp__write32(char *Out, stbsp__uint32 value)
    stbsp__copy4(Out, (char const *)&value);
 }
 
+#undef stbsp__copy2
 #undef stbsp__copy4
 
 static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
