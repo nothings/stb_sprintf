@@ -647,6 +647,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          // read the double into a string
          if (stbsp__real_to_parts((stbsp__int64 *)&n64, &dp, fv))
             fl |= STBSP__NEGATIVE;
+         if (dp == 2047 - 1023)
+         {
+            goto doafloat;
+         }
 
          // Six hex digits cover 24 fraction bits. Use all 52 if any lower bit is set.
          pr = (pr >= 0) ? pr : ((n64 & 0x0fffffff) ? 13 : 6);
