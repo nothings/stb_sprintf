@@ -1295,6 +1295,11 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                stbsp__chk_cb_buf(1);
             }
 
+            if (pr <= 0)
+            {
+               goto copy_value;
+            }
+
             // copy leading zeros
             c = cs >> 24;
             cs &= 0xffffff;
@@ -1311,7 +1316,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             {
                cs = pr;
             }
-            while (pr > 0) {
+            do
+            {
                stbsp__cb_buf_clamp(i, pr);
                pr -= i;
                if ((fl & STBSP__TRIPLET_COMMA) == 0) {
@@ -1341,7 +1347,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   --i;
                }
                stbsp__chk_cb_buf(1);
-            }
+            } while (pr > 0);
          }
 
          // copy leader if there is still one
@@ -1357,6 +1363,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__chk_cb_buf(1);
          }
 
+      copy_value:
          // Only the last segment of the string may flush with one byte left.
          n = l;
 #ifndef STB_SPRINTF_NOFLOAT

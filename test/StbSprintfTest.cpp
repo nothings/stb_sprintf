@@ -810,6 +810,9 @@ void TestIssueCases(TestCases &Tests)
     }
     if (Tests.WantsIssue(25))
     {
+        Tests.Expect(std::string(15, ' ') + "1,234,567", "%'24d", 1234567);
+        Tests.Expect("-1,234,567" + std::string(14, ' '), "%-'24d", -1234567);
+        Tests.Expect(std::string(16, ' ') + "0000,001", "%'24.8d", 1);
         Tests.Expect("000,001", "%'07i", 1);
         Tests.Expect("0000,001", "%'08i", 1);
         Tests.Expect("0,000,001", "%'09i", 1);
