@@ -1387,14 +1387,42 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             while (zero_run)
             {
                stbsp__int32 i;
+               stbsp__uint32 pattern = 0x30303030;
+               char *digits = (char *)&pattern;
+               stbsp__uint32 zeros;
                stbsp__cb_buf_clamp(i, zero_run);
-               while (i)
+#ifdef STB_SPRINTF_NOUNALIGNED
+               while (i && ((stbsp__uintptr)bf & 3))
                {
-                  // Counting from the point keeps groups intact across callbacks.
-                  *bf++ = bGroupedZeros && (zero_run % 4 == 0) ? stbsp__comma : '0';
+                  *bf++ = bGroupedZeros && (zero_run & 3) == 0 ? stbsp__comma : '0';
                   --zero_run;
                   --i;
                }
+#endif
+               if (bGroupedZeros)
+               {
+                  // Count from the decimal point to resume a group split across callbacks.
+                  digits[zero_run & 3] = stbsp__comma;
+               }
+               zero_run -= i;
+               // Keep the word in a register even though the tail uses the pattern's address.
+               zeros = pattern;
+               while (i >= 4)
+               {
+                  stbsp__write32(bf, zeros);
+                  bf += 4;
+                  i -= 4;
+               }
+               if (i >= 2)
+               {
+                  bf[0] = digits[0];
+                  bf[1] = digits[1];
+               }
+               if (i & 1)
+               {
+                  bf[i - 1] = digits[i - 1];
+               }
+               bf += i;
                stbsp__chk_cb_buf(n == 0);
             }
             goto copy_segment;
