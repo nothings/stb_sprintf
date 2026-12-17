@@ -1029,6 +1029,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          // clear tail, and clear leading if value is zero
          tail[0] = 0;
          if (n64 == 0) {
+            pr = (f[0] == 'o' && lead[0] && pr == 0) ? 1 : pr;
             lead[0] = 0;
             if (pr == 0) {
                l = 0;
@@ -1056,6 +1057,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          cs = (stbsp__uint32)((num + STBSP__NUMSZ) - s) + ((((l >> 4) & 15)) << 24);
          // get the length that we copied
          l = (stbsp__uint32)((num + STBSP__NUMSZ) - s);
+         pr -= (f[0] == 'o' && pr > 0) ? lead[0] : 0;
          // copy it
          goto scopy;
 
