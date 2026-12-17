@@ -643,12 +643,12 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       case 'a': // hex float
          h = (f[0] == 'A') ? hexu : hex;
          fv = va_arg(va, double);
-         if (pr == -1)
-            pr = 6; // default is 6
          // read the double into a string
          if (stbsp__real_to_parts((stbsp__int64 *)&n64, &dp, fv))
             fl |= STBSP__NEGATIVE;
 
+         // Six hex digits cover 24 fraction bits. Use all 52 if any lower bit is set.
+         pr = (pr >= 0) ? pr : ((n64 & 0x0fffffff) ? 13 : 6);
          s = num + 64;
 
          stbsp__lead_sign(fl, lead);
