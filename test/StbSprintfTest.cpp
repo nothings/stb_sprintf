@@ -665,6 +665,10 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("abcde   ", Bounded, 5, Field);
         Tests.Expect("   ", Bounded, 0, Field);
     }
+    if (Tests.WantsIssue(8))
+    {
+        Tests.Expect("100 1,234,567 1,234.50", "%'d %'d %'.2f", 100, 1234567, 1234.5);
+    }
     if (Tests.WantsIssue(10))
     {
         Tests.Expect("001", "%#.3o", 1u);

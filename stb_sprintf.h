@@ -110,6 +110,10 @@ Like some GCCs, for integers and floats, you can use a ' (single quote)
 specifier and commas will be inserted on the thousands: "%'d" on 12345
 would print 12,345.
 
+Compilers that check printf formats may warn about extensions such as '
+and $. Define STB_SPRINTF_NO_FORMAT_CHECK before the first include to
+omit the printf attribute on stbsp_sprintf and stbsp_snprintf.
+
 For integers and floats, you can use a "$" specifier and the number
 will be converted to float and then divided to get kilo, mega, giga or
 tera and then printed, so "%$d" 1000 is "1.0 k", "%$.2d" 2536000 is
@@ -160,7 +164,7 @@ PERFORMANCE vs MSVC 2008 32-/64-bit (GCC is even slower than MSVC):
 #define STBSP__RESTRICT
 #endif
 
-#if defined(__has_attribute)
+#if !defined(STB_SPRINTF_NO_FORMAT_CHECK) && defined(__has_attribute)
  #if __has_attribute(format)
    #define STBSP__ATTRIBUTE_FORMAT(fmt,va) __attribute__((format(printf,fmt,va)))
  #endif

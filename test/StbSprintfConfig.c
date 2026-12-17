@@ -1,5 +1,7 @@
 // Standalone C checks for targets without a C++ runtime.
 // cc -O3 -std=c99 -fsanitize=alignment -fno-sanitize-recover=alignment StbSprintfConfig.c
+// gcc -Wall -Wextra -pedantic-errors -Werror=format StbSprintfConfig.c
+#define STB_SPRINTF_NO_FORMAT_CHECK
 #ifndef STB_SPRINTF_MIN
 #define STB_SPRINTF_MIN 7
 #endif
@@ -72,8 +74,32 @@ static int check_restricted_buffers(void)
     return 0;
 }
 
+static int check_grouped_formats(void)
+{
+    char Text[32];
+    if (sizeof(STB_TEST_STRING(STBSP__ATTRIBUTE_FORMAT(2, 3))) != 1)
+    {
+        fputs("STB_SPRINTF_NO_FORMAT_CHECK must omit the printf attribute\n", stderr);
+        return 1;
+    }
+    if (stbsp_snprintf(Text, sizeof(Text), "%'d", 1234567) != 9 || strcmp(Text, "1,234,567") != 0)
+    {
+        fputs("Grouped integer failed\n", stderr);
+        return 1;
+    }
+#ifndef STB_SPRINTF_NOFLOAT
+    if (stbsp_sprintf(Text, "%'.2f", 1234.5) != 8 || strcmp(Text, "1,234.50") != 0)
+    {
+        fputs("Grouped float failed\n", stderr);
+        return 1;
+    }
+#endif
+    puts("#8: grouped format literals OK");
+    return 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    return check_string_copies() || check_restricted_buffers();
+    return check_string_copies() || check_restricted_buffers() || check_grouped_formats();
 }
