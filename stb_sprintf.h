@@ -229,11 +229,17 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #endif
 #define stbsp__uint16 unsigned short
 
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) || (defined(__cplusplus) && __cplusplus >= 201103L) || (defined(_MSC_VER) && _MSC_VER >= 1600)
+#include <stdint.h>
+#endif
+
 #ifndef stbsp__uintptr
-#if defined(__ppc64__) || defined(__powerpc64__) || defined(__aarch64__) || defined(_M_X64) || defined(__x86_64__) || defined(__x86_64) || defined(__s390x__)
-#define stbsp__uintptr stbsp__uint64
+#if defined(UINTPTR_MAX)
+#define stbsp__uintptr uintptr_t
+#elif defined(__UINTPTR_TYPE__)
+#define stbsp__uintptr __UINTPTR_TYPE__
 #else
-#define stbsp__uintptr stbsp__uint32
+#define stbsp__uintptr size_t
 #endif
 #endif
 
@@ -1007,7 +1013,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          goto radixnum;
 
       case 'p': // pointer
-         fl |= (sizeof(void *) == 8) ? STBSP__INTMAX : 0;
          pr = sizeof(void *) * 2;
          fl &= ~STBSP__LEADINGZERO; // 'p' only prints the pointer with zeros
                                     // fall through - to X
@@ -1025,10 +1030,18 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       radixnum:
          fl &= ~(pr >= 0 ? STBSP__LEADINGZERO : 0);
          // get the number
-         if (fl & STBSP__INTMAX)
+         if (f[0] == 'p')
+         {
+            n64 = (stbsp__uintptr)va_arg(va, void *);
+         }
+         else if (fl & STBSP__INTMAX)
+         {
             n64 = va_arg(va, stbsp__uint64);
+         }
          else
+         {
             n64 = va_arg(va, stbsp__uint32);
+         }
 
          s = num + STBSP__NUMSZ;
          dp = 0;

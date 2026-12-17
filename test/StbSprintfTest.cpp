@@ -732,6 +732,13 @@ void TestIssueCases(TestCases &Tests)
         Tests.Known("#32", "23", "123", "%hhx", 0x123);
         Tests.Known("#32", "1", "257", "%hhu", 257);
     }
+    if (Tests.WantsIssue(34))
+    {
+        static_assert(sizeof(stbsp__uintptr) >= sizeof(void *), "Pointer values must not be truncated");
+        TestPointer(Tests, 0);
+        TestPointer(Tests, std::numeric_limits<uintptr_t>::max());
+        TestPointer(Tests, reinterpret_cast<uintptr_t>(&Tests));
+    }
     if (Tests.WantsIssue(46))
     {
         Tests.Expect("abc", "abc%\0more");
