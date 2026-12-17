@@ -360,6 +360,25 @@ static stbsp__uint32 stbsp__read32(char const *src)
    stbsp__copy4((char *)&value, src);
    return value;
 }
+
+static int stbsp__has_zero32(stbsp__uint32 value)
+{
+   return ((value - 0x01010101u) & ~value & 0x80808080u) != 0;
+}
+
+#if STBSP__WORD_BYTES == 8
+static stbsp__uint64 stbsp__read64(char const *src)
+{
+   stbsp__uint64 value;
+   stbsp__copy8(&value, src);
+   return value;
+}
+
+static int stbsp__has_zero64(stbsp__uint64 value)
+{
+   return ((value - 0x0101010101010101ULL) & ~value & 0x8080808080808080ULL) != 0;
+}
+#endif
 #endif
 
 static void stbsp__write32(char *Out, stbsp__uint32 value)
@@ -484,28 +503,43 @@ static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
    char const *sn = s;
 
 #ifndef STBSP__BYTE_SCAN
-   // get up to 4-byte alignment
-   for (;;) {
-      if (((stbsp__uintptr)sn & 3) == 0)
-         break;
-
-      if (!limit || *sn == 0)
+   // An aligned word can include bytes after the terminator but cannot straddle a page.
+   while ((stbsp__uintptr)sn & 3)
+   {
+      if (!limit || !*sn)
+      {
          return (stbsp__uint32)(sn - s);
-
+      }
       ++sn;
       --limit;
    }
 
-   // An aligned word can include bytes after the terminator but cannot straddle a page.
-   while (limit >= 4) {
-      stbsp__uint32 v = stbsp__read32(sn);
-      // bit hack to find if there's a 0 byte in there
-      if ((v - 0x01010101) & (~v) & 0x80808080UL)
-         break;
-
+#if STBSP__WORD_BYTES == 8
+   if ((stbsp__uintptr)sn & 4)
+   {
+      if (limit < 4 || stbsp__has_zero32(stbsp__read32(sn)))
+      {
+         goto scan_bytes;
+      }
       sn += 4;
       limit -= 4;
    }
+   while (limit >= 8 && !stbsp__has_zero64(stbsp__read64(sn)))
+   {
+      sn += 8;
+      limit -= 8;
+   }
+   if (limit >= 4 && !stbsp__has_zero32(stbsp__read32(sn)))
+#else
+   while (limit >= 4 && !stbsp__has_zero32(stbsp__read32(sn)))
+#endif
+   {
+      sn += 4;
+      limit -= 4;
+   }
+#if STBSP__WORD_BYTES == 8
+scan_bytes:
+#endif
 #endif
 
    while (limit && *sn)

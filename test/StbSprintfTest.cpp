@@ -680,6 +680,18 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("bcd!", Format, Word + 1);
         Tests.Expect("abcde   ", Bounded, 5, Field);
         Tests.Expect("   ", Bounded, 0, Field);
+
+        alignas(8) char Bytes[24];
+        std::memset(Bytes, 0x81, sizeof(Bytes));
+        Tests.Expect(std::string(Bytes, sizeof(Bytes)), "%.24s", Bytes);
+        for (int End = 23; End >= 8; --End)
+        {
+            Bytes[End] = '\0';
+            for (int Start = 0; Start < 8; ++Start)
+            {
+                Tests.Expect(std::string(Bytes + Start, End - Start), "%s", Bytes + Start);
+            }
+        }
     }
     if (Tests.WantsIssue(8))
     {
