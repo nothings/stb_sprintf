@@ -232,7 +232,11 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #endif
 
 #if defined(_WIN64) || defined(__LP64__) || (defined(UINTPTR_MAX) && UINTPTR_MAX > 0xffffffffU)
-#define STBSP__64BIT
+#define STBSP__WORD_BYTES 8
+#define stbsp__copy_word stbsp__copy8
+#else
+#define STBSP__WORD_BYTES 4
+#define stbsp__copy_word stbsp__copy4
 #endif
 
 #ifndef STB_SPRINTF_MSVC_MODE // used for MSVC2013 and earlier (MSVC2015 matches GCC)
@@ -366,24 +370,23 @@ static void stbsp__write32(char *Out, stbsp__uint32 value)
 static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
 {
 #ifndef STB_SPRINTF_NOUNALIGNED
-#ifdef STBSP__64BIT
-   while (count >= 8)
+   while (count >= STBSP__WORD_BYTES)
    {
-      stbsp__copy8(Out, src);
-      Out += 8;
-      src += 8;
-      count -= 8;
+      stbsp__copy_word(Out, src);
+      Out += STBSP__WORD_BYTES;
+      src += STBSP__WORD_BYTES;
+      count -= STBSP__WORD_BYTES;
    }
+#if STBSP__WORD_BYTES == 8
    if (count >= 4)
-#else
-   while (count >= 4)
-#endif
    {
       stbsp__copy4(Out, src);
       Out += 4;
       src += 4;
-      count -= 4;
    }
+#endif
+   // Bound the byte loop so the compiler doesn't vectorize the tail.
+   count &= 3;
 #endif
    while (count)
    {
@@ -2042,7 +2045,8 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 #endif // STB_SPRINTF_NOFLOAT
 
 // clean up
-#undef STBSP__64BIT
+#undef STBSP__WORD_BYTES
+#undef stbsp__copy_word
 #undef stbsp__copy8
 #undef stbsp__uint32
 #undef stbsp__int32

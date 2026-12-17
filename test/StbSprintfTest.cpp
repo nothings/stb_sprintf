@@ -949,9 +949,11 @@ void TestIssueCases(TestCases &Tests)
         alignas(4) const char Source[] = "xxxhello";
         alignas(4) const char Format[] = "xxx%s/%s";
         alignas(8) const char Words[] = "0123456789abcdef0123456789abcdef";
+        const std::string Blocks = std::string(Words) + Words + "tail-end";
         Tests.Expect("hello/world", Format + 3, Source + 3, "world");
         for (int Offset = 0; Offset < 8; ++Offset)
         {
+            Tests.Compare(":%.*s!", 64 + Offset, Blocks.c_str());
             for (int Length = 0; Length < 24; ++Length)
             {
                 Tests.Compare("%.*s%.*s!", Offset, Words, Length, Words + 7 - Offset);
