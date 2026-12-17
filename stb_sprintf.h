@@ -406,6 +406,17 @@ static void stbsp__write64(char *Out, stbsp__uint64 value)
 }
 #endif
 
+// The byte tails, prefixes and suffixes are at most seven bytes. Let the word loops vectorize.
+#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1900
+#define STBSP__NO_UNROLL_LOOP_START __pragma(loop(no_vector))
+#elif defined(__clang__) && (__clang_major__ >= 4 || (__clang_major__ == 3 && __clang_minor__ >= 5))
+#define STBSP__NO_UNROLL_LOOP_START _Pragma("clang loop unroll(disable)") _Pragma("clang loop vectorize(disable)")
+#elif defined(__GNUC__) && __GNUC__ >= 14
+#define STBSP__NO_UNROLL_LOOP_START _Pragma("GCC unroll 0") _Pragma("GCC novector")
+#else
+#define STBSP__NO_UNROLL_LOOP_START
+#endif
+
 static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
 {
 #ifndef STB_SPRINTF_NOUNALIGNED
@@ -419,6 +430,7 @@ static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
       count -= STBSP__WORD_BYTES;
    }
    count = tail;
+   STBSP__NO_UNROLL_LOOP_START
 #endif
    while (count)
    {
@@ -454,6 +466,7 @@ static char *stbsp__fill_pattern(char *Out, stbsp__uint32 pattern, stbsp__uint32
       --words;
    }
    // Count down so MSVC emits byte stores instead of calling memcpy.
+   STBSP__NO_UNROLL_LOOP_START
    while (tail)
    {
       --tail;
@@ -1448,7 +1461,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             while (lead[0]) {
                stbsp__cb_buf_clamp(i, lead[0]);
                lead[0] -= (char)i;
-               while (i) {
+               STBSP__NO_UNROLL_LOOP_START
+               while (i)
+               {
                   *bf++ = *sn++;
                   --i;
                }
@@ -1518,7 +1533,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__int32 i;
             stbsp__cb_buf_clamp(i, lead[0]);
             lead[0] -= (char)i;
-            while (i) {
+            STBSP__NO_UNROLL_LOOP_START
+            while (i)
+            {
                *bf++ = *sn++;
                --i;
             }
@@ -1584,7 +1601,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__int32 i;
             stbsp__cb_buf_clamp(i, tail[0]);
             tail[0] -= (char)i;
-            while (i) {
+            STBSP__NO_UNROLL_LOOP_START
+            while (i)
+            {
                *bf++ = *sn++;
                --i;
             }
@@ -1647,6 +1666,7 @@ done:
 #undef STBSP__NEGATIVE
 #undef STBSP__METRIC_SUFFIX
 #undef STBSP__NUMSZ
+#undef STBSP__NO_UNROLL_LOOP_START
 #undef stbsp__chk_cb_bufL
 #undef stbsp__chk_cb_buf
 #undef stbsp__flush_cb

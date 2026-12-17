@@ -836,6 +836,8 @@ void TestIssueCases(TestCases &Tests)
         {
             Tests.Compare(":%*s|%-*d|%0*d|%.*x|%.*f!", Pad + 1, "a", Pad + 2, -7,
                           Pad + 2, -1, Pad + 1, 1u, Pad + 2, 1.25);
+            // Shift the padded hex prefix, unpadded sign and exponent across callback boundaries.
+            Tests.Compare("%.*s:%#0*x|%+.2e", Pad, "abcdefghijklmnopqrstuvwx", Pad + 3, 1u, 1.25);
         }
         Tests.Expect(std::string(15, ' ') + "1,234,567", "%'24d", 1234567);
         Tests.Expect("-1,234,567" + std::string(14, ' '), "%-'24d", -1234567);
