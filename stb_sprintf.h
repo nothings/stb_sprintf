@@ -1318,7 +1318,19 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             // copy leading zeros
             c = cs >> 24;
             cs &= 0xffffff;
-            cs = (fl & STBSP__TRIPLET_COMMA) ? ((stbsp__uint32)(c - ((pr + cs) % (c + 1)))) : 0;
+            if (fl & STBSP__TRIPLET_COMMA)
+            {
+               // Count digits to the first separator. A separator at the left edge is a zero.
+               cs = (pr + cs) % (c + 1);
+               if (cs == 0)
+               {
+                  cs = c + 1;
+               }
+            }
+            else
+            {
+               cs = pr;
+            }
             while (pr > 0) {
                stbsp__cb_buf_clamp(i, pr);
                pr -= i;
@@ -1336,11 +1348,16 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   }
                }
                while (i) {
-                  if ((fl & STBSP__TRIPLET_COMMA) && (cs++ == c)) {
-                     cs = 0;
+                  if (cs == 0)
+                  {
+                     cs = c;
                      *bf++ = stbsp__comma;
-                  } else
+                  }
+                  else
+                  {
+                     --cs;
                      *bf++ = '0';
+                  }
                   --i;
                }
                stbsp__chk_cb_buf(1);

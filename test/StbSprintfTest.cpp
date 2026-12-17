@@ -291,17 +291,17 @@ void TestExtensions(TestCases &Tests)
     Tests.Expect("                ffff", "%'20x", 0xffffu);
     Tests.Expect("            fff,ffff", "%'20x", 0xfffffffu);
 
-    Tests.Expect(",0000,0000,0000,000f", "%'020x", 0xfu);
-    Tests.Expect(",0000,0000,0000,ffff", "%'020x", 0xffffu);
-    Tests.Expect(",0000,0000,0fff,ffff", "%'020x", 0xfffffffu);
+    Tests.Expect("00000,0000,0000,000f", "%'020x", 0xfu);
+    Tests.Expect("00000,0000,0000,ffff", "%'020x", 0xffffu);
+    Tests.Expect("00000,0000,0fff,ffff", "%'020x", 0xfffffffu);
 
     Tests.Expect("                   7", "%'20o", 07u);
     Tests.Expect("                 777", "%'20o", 0777u);
     Tests.Expect("             777,777", "%'20o", 0777777u);
 
-    Tests.Expect(",000,000,000,000,007", "%'020o", 07u);
-    Tests.Expect(",000,000,000,000,777", "%'020o", 0777u);
-    Tests.Expect(",000,000,000,777,777", "%'020o", 0777777u);
+    Tests.Expect("0000,000,000,000,007", "%'020o", 07u);
+    Tests.Expect("0000,000,000,000,777", "%'020o", 0777u);
+    Tests.Expect("0000,000,000,777,777", "%'020o", 0777777u);
 
     Tests.Expect("                 101", "%'20b", 5u);
     Tests.Expect("            10100101", "%'20b", 0xa5u);
@@ -341,10 +341,10 @@ void TestExtensions(TestCases &Tests)
     Tests.Expect("               1,111", "%'20d", 1111);
     Tests.Expect("          -1,111,111", "%'20d", -1111111);
 
-    Tests.Expect(",000,000,000,000,001", "%'020d", 1);
-    Tests.Expect(",000,000,000,000,011", "%'020d", 11);
+    Tests.Expect("0000,000,000,000,001", "%'020d", 1);
+    Tests.Expect("0000,000,000,000,011", "%'020d", 11);
     Tests.Expect("-000,000,000,000,111", "%'020d", -111);
-    Tests.Expect(",000,000,000,001,111", "%'020d", 1111);
+    Tests.Expect("0000,000,000,001,111", "%'020d", 1111);
     Tests.Expect("-000,000,001,111,111", "%'020d", -1111111);
 
 #ifdef STB_SPRINTF_MSVC_MODE
@@ -718,7 +718,17 @@ void TestIssueCases(TestCases &Tests)
     }
     if (Tests.WantsIssue(25))
     {
-        Tests.Expect(",000,001", "%'08i", 1);
+        Tests.Expect("000,001", "%'07i", 1);
+        Tests.Expect("0000,001", "%'08i", 1);
+        Tests.Expect("0,000,001", "%'09i", 1);
+        Tests.Expect("-0000,001", "%'09i", -1);
+        Tests.Expect("0000,001", "%'.8d", 1);
+        Tests.Expect("0x00000,0001", "%#'012x", 1u);
+        Tests.Expect("0000,001.00", "%'011.2f", 1.0);
+        Tests.Expect(std::string(17, 'x') + "0000,001", "%s%'08d", "xxxxxxxxxxxxxxxxx", 1);
+        stbsp_set_separators('_', '.');
+        Tests.Expect("0000_001", "%'08i", 1);
+        stbsp_set_separators(',', '.');
     }
     if (Tests.WantsIssue(26))
     {
