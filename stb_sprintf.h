@@ -1431,7 +1431,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE( vsnprintf )( char * buf, int count, c
 {
    stbsp__context c;
 
-   if ( (count == 0) && !buf )
+   if (count <= 0)
    {
       c.length = 0;
 
