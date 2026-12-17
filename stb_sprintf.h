@@ -407,6 +407,8 @@ static void stbsp__write64(char *Out, stbsp__uint64 value)
 static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
 {
 #ifndef STB_SPRINTF_NOUNALIGNED
+   // Mask the original count so Clang can see the bound on the byte loop.
+   stbsp__uint32 const tail = count & (STBSP__WORD_BYTES - 1);
    while (count >= STBSP__WORD_BYTES)
    {
       stbsp__copy_word(Out, src);
@@ -414,16 +416,7 @@ static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
       src += STBSP__WORD_BYTES;
       count -= STBSP__WORD_BYTES;
    }
-#if STBSP__WORD_BYTES == 8
-   if (count >= 4)
-   {
-      stbsp__copy4(Out, src);
-      Out += 4;
-      src += 4;
-   }
-#endif
-   // Bound the byte loop so the compiler doesn't vectorize the tail.
-   count &= 3;
+   count = tail;
 #endif
    while (count)
    {
