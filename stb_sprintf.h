@@ -203,7 +203,6 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #define stbsp__uint64 unsigned long long
 #define stbsp__int64 signed long long
 #endif
-#define stbsp__uint16 unsigned short
 
 #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) || (defined(__cplusplus) && __cplusplus >= 201103L) || (defined(_MSC_VER) && _MSC_VER >= 1600)
 #include <stdint.h>
@@ -234,18 +233,17 @@ static stbsp__int32 stbsp__real_to_parts(stbsp__int64 *bits, stbsp__int32 *expo,
 
 static char stbsp__period = '.';
 static char stbsp__comma = ',';
-static struct
+
+static void stbsp__write_digit_pair(char *out, stbsp__uint32 pair)
 {
-   short temp; // force next field to be 2-byte aligned
-   char pair[201];
-} stbsp__digitpair =
-{
-  0,
-   "00010203040506070809101112131415161718192021222324"
-   "25262728293031323334353637383940414243444546474849"
-   "50515253545556575859606162636465666768697071727374"
-   "75767778798081828384858687888990919293949596979899"
-};
+   static char const digits[] =
+      "00010203040506070809101112131415161718192021222324"
+      "25262728293031323334353637383940414243444546474849"
+      "50515253545556575859606162636465666768697071727374"
+      "75767778798081828384858687888990919293949596979899";
+   out[0] = digits[pair * 2];
+   out[1] = digits[pair * 2 + 1];
+}
 
 STBSP__PUBLICDEF void STB_SPRINTF_DECORATE(set_separators)(char pcomma, char pperiod)
 {
@@ -314,6 +312,7 @@ static stbsp__uint32 stbsp__read32(char const *src)
    bytes[3] = src[3];
    return value;
 }
+#endif
 
 static void stbsp__write32(char *out, stbsp__uint32 value)
 {
@@ -323,7 +322,6 @@ static void stbsp__write32(char *out, stbsp__uint32 value)
    out[2] = bytes[2];
    out[3] = bytes[3];
 }
-#endif
 
 static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
 {
@@ -945,7 +943,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                --i;
             }
             while (i >= 4) {
-               *(stbsp__uint32 *)s = 0x30303030;
+               stbsp__write32(s, 0x30303030);
                s += 4;
                i -= 4;
             }
@@ -988,7 +986,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                         --n;
                      }
                      while (n >= 4) {
-                        *(stbsp__uint32 *)s = 0x30303030;
+                        stbsp__write32(s, 0x30303030);
                         s += 4;
                         n -= 4;
                      }
@@ -1221,7 +1219,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             if ((fl & STBSP__TRIPLET_COMMA) == 0) {
                do {
                   s -= 2;
-                  *(stbsp__uint16 *)s = *(stbsp__uint16 *)&stbsp__digitpair.pair[(n % 100) * 2];
+                  stbsp__write_digit_pair(s, n % 100);
                   n /= 100;
                } while (n);
             }
@@ -1301,7 +1299,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                      --i;
                   }
                   while (i >= 4) {
-                     *(stbsp__uint32 *)bf = 0x20202020;
+                     stbsp__write32(bf, 0x20202020);
                      bf += 4;
                      i -= 4;
                   }
@@ -1351,7 +1349,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                      --i;
                   }
                   while (i >= 4) {
-                     *(stbsp__uint32 *)bf = 0x30303030;
+                     stbsp__write32(bf, 0x30303030);
                      bf += 4;
                      i -= 4;
                   }
@@ -1420,7 +1418,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                --i;
             }
             while (i >= 4) {
-               *(stbsp__uint32 *)bf = 0x30303030;
+               stbsp__write32(bf, 0x30303030);
                bf += 4;
                i -= 4;
             }
@@ -1458,7 +1456,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                      --i;
                   }
                   while (i >= 4) {
-                     *(stbsp__uint32 *)bf = 0x20202020;
+                     stbsp__write32(bf, 0x20202020);
                      bf += 4;
                      i -= 4;
                   }
@@ -1963,7 +1961,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
       }
       while (n) {
          out -= 2;
-         *(stbsp__uint16 *)out = *(stbsp__uint16 *)&stbsp__digitpair.pair[(n % 100) * 2];
+         stbsp__write_digit_pair(out, n % 100);
          n /= 100;
          e += 2;
       }
@@ -1996,7 +1994,6 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 #endif // STB_SPRINTF_NOFLOAT
 
 // clean up
-#undef stbsp__uint16
 #undef stbsp__uint32
 #undef stbsp__int32
 #undef stbsp__uint64

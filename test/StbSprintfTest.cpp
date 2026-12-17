@@ -822,6 +822,24 @@ void TestIssueCases(TestCases &Tests)
             Tests.Compare("prefix:%s/%s:tail", Source + Offset, Source + 3 - Offset);
         }
     }
+    if (Tests.WantsIssue(42))
+    {
+        alignas(4) char Odd[66];
+        std::memset(Odd, Guard, sizeof(Odd));
+        for (unsigned Pair = 0; Pair < 100; ++Pair)
+        {
+            stbsp__write_digit_pair(Odd + 1, Pair);
+            Tests.Require(Odd[0] == Guard && Odd[1] == '0' + static_cast<int>(Pair / 10) &&
+                          Odd[2] == '0' + static_cast<int>(Pair % 10) && Odd[3] == Guard, "odd digit pair");
+        }
+        const char *Digits = nullptr;
+        unsigned Length = 0;
+        int Decimal = 0;
+        stbsp__real_to_str(&Digits, &Length, Odd + 1, &Decimal, 525.25, 2);
+        Tests.Require(Length == 5 && Decimal == 3 && std::memcmp(Digits, "52525", 5) == 0 &&
+                      Odd[0] == Guard && Odd[65] == Guard, "odd decimal scratch");
+        Tests.Compare("x%025llu|%-29.10f|%20d", 18446744073709551615ULL, 0.125, -12);
+    }
     if (Tests.WantsIssue(46))
     {
         Tests.Expect("abc", "abc%\0more");
