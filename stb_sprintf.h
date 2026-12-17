@@ -725,8 +725,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
          // clamp the precision and delete extra zeros after clamp
          n = pr;
-         if (l > (stbsp__uint32)pr)
-            l = pr;
+         l = (dp != STBSP__SPECIAL && l > n) ? n : l;
          while ((l > 1) && (pr) && (sn[l - 1] == '0')) {
             --pr;
             --l;
