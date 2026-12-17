@@ -630,6 +630,16 @@ void TestStbExamples(TestCases &Tests)
     Tests.Expect("2.42 Mi 2.4 M", "%$$.2d %$$$d", 2536000, 2536000);
 }
 
+int PrintToLimit(char *Out, size_t Limit, const char *Format, ...)
+{
+    int (*const PrintV)(char *, size_t, const char *, va_list) = stbsp_vsnprintf;
+    va_list Args;
+    va_start(Args, Format);
+    const int Length = PrintV(Out, Limit, Format, Args);
+    va_end(Args);
+    return Length;
+}
+
 // References are to https://github.com/nothings/stb_sprintf/issues/ .
 void TestIssueCases(TestCases &Tests)
 {
@@ -811,6 +821,27 @@ void TestIssueCases(TestCases &Tests)
         TestPointer(Tests, 0);
         TestPointer(Tests, std::numeric_limits<uintptr_t>::max());
         TestPointer(Tests, reinterpret_cast<uintptr_t>(&Tests));
+    }
+    if (Tests.WantsIssue(35) || Tests.WantsIssue(41))
+    {
+        int (*const Print)(char *, size_t, const char *, ...) = stbsp_snprintf;
+        char Text[64];
+        const size_t Wide = static_cast<size_t>(std::numeric_limits<int>::max()) + 1;
+        for (size_t Limit : { Wide, std::numeric_limits<size_t>::max() })
+        {
+            std::memset(Text, Guard, sizeof(Text));
+            const int Length = Print(Text, Limit, "%32s!", "end");
+            Tests.Require(Length == 33 && std::memcmp(Text + 29, "end!", 5) == 0 && Text[34] == Guard,
+                          "capacity beyond INT_MAX with a short result");
+            Tests.Require(PrintToLimit(Text, Limit, "%d", 42) == 2 && std::memcmp(Text, "42", 3) == 0,
+                          "vsnprintf with capacity beyond INT_MAX");
+        }
+        Tests.Require(Print(nullptr, 0, "%50d", 1) == 50, "zero count with null destination");
+        Text[0] = Guard;
+        Tests.Require(Print(Text, 0, "x") == 1 && Text[0] == Guard, "zero count with destination");
+        Tests.Expect("", "");
+        const std::string Message(std::min(2 * STB_SPRINTF_MIN, 1024), 'x');
+        Tests.Expect(Message, "%s", Message.c_str());
     }
     if (Tests.WantsIssue(40))
     {

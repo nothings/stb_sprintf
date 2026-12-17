@@ -63,14 +63,14 @@ in 16K.
 API:
 ====
 int stbsp_sprintf( char * buf, char const * fmt, ... )
-int stbsp_snprintf( char * buf, int count, char const * fmt, ... )
-  Convert an arg list into a buffer.  stbsp_snprintf always returns
-  a zero-terminated string (unlike regular snprintf).
+int stbsp_snprintf( char * buf, size_t count, char const * fmt, ... )
+  count includes the terminator. A zero count only measures the formatted
+  length and permits a null destination. A nonzero count terminates the output.
 
 int stbsp_vsprintf( char * buf, char const * fmt, va_list va )
-int stbsp_vsnprintf( char * buf, int count, char const * fmt, va_list va )
-  Convert a va_list arg list into a buffer.  stbsp_vsnprintf always returns
-  a zero-terminated string (unlike regular snprintf).
+int stbsp_vsnprintf( char * buf, size_t count, char const * fmt, va_list va )
+  The va_list forms use the same capacity and return conventions. The return
+  value excludes the terminator and counts even the characters that did not fit.
 
 int stbsp_vsprintfcb( STBSP_SPRINTFCB * callback, void * user, char * buf, char const * fmt, va_list va )
     typedef char * STBSP_SPRINTFCB( char const * buf, void * user, int len );
@@ -182,9 +182,9 @@ typedef char *STBSP_SPRINTFCB(const char *buf, void *user, int len);
 #endif
 
 STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(vsprintf)(char *buf, char const *fmt, va_list va);
-STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(vsnprintf)(char *buf, int count, char const *fmt, va_list va);
+STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(vsnprintf)(char *buf, size_t count, char const *fmt, va_list va);
 STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(sprintf)(char *buf, char const *fmt, ...) STBSP__ATTRIBUTE_FORMAT(2,3);
-STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(snprintf)(char *buf, int count, char const *fmt, ...) STBSP__ATTRIBUTE_FORMAT(3,4);
+STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(snprintf)(char *buf, size_t count, char const *fmt, ...) STBSP__ATTRIBUTE_FORMAT(3,4);
 
 STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback, void *user, char *buf, char const *fmt, va_list va);
 STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char period);
@@ -192,6 +192,8 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #endif // STB_SPRINTF_H_INCLUDE
 
 #ifdef STB_SPRINTF_IMPLEMENTATION
+
+#include <limits.h> // INT_MAX
 
 #define stbsp__uint32 unsigned int
 #define stbsp__int32 signed int
@@ -367,7 +369,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
    static char hexu[] = "0123456789ABCDEFXP";
    char *bf;
    char const *f;
-   int tlen = 0;
+   size_t tlen = 0;
 
    bf = buf;
    f = fmt;
@@ -644,7 +646,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
       case 'n':
       {
-         int const count = tlen + (int)(bf - buf);
+         size_t const count = tlen + (size_t)(bf - buf);
          switch (length[0])
          {
          case 'h':
@@ -664,7 +666,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             }
             else
             {
-               *va_arg(va, long *) = count;
+               *va_arg(va, long *) = (long)count;
             }
             break;
          case 'j':
@@ -682,16 +684,16 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             }
             if (length[1] == '3')
             {
-               *va_arg(va, int *) = count;
+               *va_arg(va, int *) = (int)count;
                break;
             }
             // fall through
          case 'z': // ptrdiff_t is the signed counterpart of size_t on the supported ABIs.
          case 't':
-            *va_arg(va, ptrdiff_t *) = count;
+            *va_arg(va, ptrdiff_t *) = (ptrdiff_t)count;
             break;
          default:
-            *va_arg(va, int *) = count;
+            *va_arg(va, int *) = (int)count;
             break;
          }
          break;
@@ -1491,7 +1493,11 @@ endfmt:
       stbsp__flush_cb();
 
 done:
-   return tlen + (int)(bf - buf);
+   if (bf != buf)
+   {
+      tlen += (size_t)(bf - buf);
+   }
+   return tlen > INT_MAX ? -1 : (int)tlen;
 }
 
 // cleanup
@@ -1524,81 +1530,50 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(sprintf)(char *buf, char const *fmt, .
    return result;
 }
 
-typedef struct stbsp__context {
+typedef struct stbsp__context
+{
    char *buf;
-   int count;
-   int length;
+   size_t remaining;
    char tmp[STB_SPRINTF_MIN];
 } stbsp__context;
 
 static char *stbsp__clamp_callback(const char *buf, void *user, int len)
 {
    stbsp__context *c = (stbsp__context *)user;
-   c->length += len;
-
-   if (len > c->count)
-      len = c->count;
-
-   if (len) {
-      if (buf != c->buf) {
-         const char *s, *se;
-         char *d;
-         d = c->buf;
-         s = buf;
-         se = buf + len;
-         do {
-            *d++ = *s++;
-         } while (s < se);
+   size_t const copied = (size_t)len < c->remaining ? (size_t)len : c->remaining;
+   if (copied)
+   {
+      if (buf != c->buf)
+      {
+         size_t i;
+         for (i = 0; i < copied; ++i)
+         {
+            c->buf[i] = buf[i];
+         }
       }
-      c->buf += len;
-      c->count -= len;
+      c->buf += copied;
+      c->remaining -= copied;
    }
-
-   if (c->count <= 0)
-      return c->tmp;
-   return (c->count >= STB_SPRINTF_MIN) ? c->buf : c->tmp; // go direct into buffer if you can
+   return c->remaining >= STB_SPRINTF_MIN ? c->buf : c->tmp;
 }
 
-static char * stbsp__count_clamp_callback( const char * buf, void * user, int len )
-{
-   stbsp__context * c = (stbsp__context*)user;
-   (void) sizeof(buf);
-
-   c->length += len;
-   return c->tmp; // go direct into buffer if you can
-}
-
-STBSP__PUBLICDEF int STB_SPRINTF_DECORATE( vsnprintf )( char * buf, int count, char const * fmt, va_list va )
+STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsnprintf)(char *buf, size_t count, char const *fmt, va_list va)
 {
    stbsp__context c;
+   int result;
 
-   if (count <= 0)
+   // Reserve the terminator. Only complete callback buffers can go directly to the caller.
+   c.buf = buf;
+   c.remaining = count ? count - 1 : 0;
+   result = STB_SPRINTF_DECORATE(vsprintfcb)(stbsp__clamp_callback, &c, c.remaining >= STB_SPRINTF_MIN ? buf : c.tmp, fmt, va);
+   if (count)
    {
-      c.length = 0;
-
-      STB_SPRINTF_DECORATE( vsprintfcb )( stbsp__count_clamp_callback, &c, c.tmp, fmt, va );
+      *c.buf = 0;
    }
-   else
-   {
-      int l;
-
-      c.buf = buf;
-      c.count = count;
-      c.length = 0;
-
-      STB_SPRINTF_DECORATE( vsprintfcb )( stbsp__clamp_callback, &c, stbsp__clamp_callback(0,&c,0), fmt, va );
-
-      // zero-terminate
-      l = (int)( c.buf - buf );
-      if ( l >= count ) // should never be greater, only equal (or less) than count
-         l = count - 1;
-      buf[l] = 0;
-   }
-
-   return c.length;
+   return result;
 }
 
-STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(snprintf)(char *buf, int count, char const *fmt, ...)
+STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(snprintf)(char *buf, size_t count, char const *fmt, ...)
 {
    int result;
    va_list va;
