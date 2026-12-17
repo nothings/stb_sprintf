@@ -450,12 +450,12 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             continue;
          // if we have leading plus
          case '+':
-            fl |= STBSP__LEADINGPLUS;
+            fl = (fl & ~STBSP__LEADINGSPACE) | STBSP__LEADINGPLUS;
             ++f;
             continue;
          // if we have leading space
          case ' ':
-            fl |= STBSP__LEADINGSPACE;
+            fl |= (fl & STBSP__LEADINGPLUS) ? 0 : STBSP__LEADINGSPACE;
             ++f;
             continue;
          // if we have leading 0x
