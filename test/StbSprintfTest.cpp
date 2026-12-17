@@ -836,6 +836,18 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect(std::string(17, 'x') + "0000,001", "%s%'08d", "xxxxxxxxxxxxxxxxx", 1);
         stbsp_set_separators('_', '.');
         Tests.Expect("0000_001", "%'08i", 1);
+        for (int Width = 32; Width < 40; ++Width)
+        {
+            std::string Padded(Width, '0');
+            Padded[Width - 1] = '1';
+            for (int Pos = Width - 4; Pos > 0; Pos -= 4)
+            {
+                Padded[Pos] = '_';
+            }
+            Tests.Expect(Padded, "%'0*d", Width, 1);
+            Tests.Expect(Padded, "%'.*o", Width, 1u);
+            Tests.Expect("-" + Padded, "%'0*.0f", Width + 1, -1.0);
+        }
         stbsp_set_separators(',', '.');
     }
     if (Tests.WantsIssue(26))

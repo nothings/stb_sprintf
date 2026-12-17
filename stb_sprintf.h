@@ -451,7 +451,7 @@ static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count)
    return Out + (count & 3);
 }
 
-#ifndef STB_SPRINTF_NOFLOAT
+// A comma can occupy any of the four byte positions in the repeating group.
 static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint32 count)
 {
    stbsp__uint32 pattern = 0x30303030;
@@ -475,7 +475,6 @@ static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint
    }
    return Out + (count & 3);
 }
-#endif
 
 #undef stbsp__copy2
 #undef stbsp__copy4
@@ -1442,6 +1441,17 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                if ((fl & STBSP__TRIPLET_COMMA) == 0)
                {
                   bf = stbsp__fill_chars(bf, '0', i);
+               }
+               else if (c == 3 && i >= 4)
+               {
+                  if (cs == 4)
+                  {
+                     *bf++ = '0';
+                     --cs;
+                     --i;
+                  }
+                  bf = stbsp__fill_zero_groups(bf, cs, i);
+                  cs = (cs - i) & 3;
                }
                else
                {
