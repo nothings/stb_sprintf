@@ -1017,6 +1017,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             lead[2] = h[16];
          }
       radixnum:
+         fl &= ~(pr >= 0 ? STBSP__LEADINGZERO : 0);
          // get the number
          if (fl & STBSP__INTMAX)
             n64 = va_arg(va, stbsp__uint64);
@@ -1039,8 +1040,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          for (;;) {
             *--s = h[n64 & ((1 << (l >> 8)) - 1)];
             n64 >>= (l >> 8);
-            if (!((n64) || ((stbsp__int32)((num + STBSP__NUMSZ) - s) < pr)))
+            if (n64 == 0)
+            {
                break;
+            }
             if (fl & STBSP__TRIPLET_COMMA) {
                ++l;
                if ((l & 15) == ((l >> 4) & 15)) {
@@ -1166,8 +1169,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             {
                pr = (fw > pr) ? fw : pr;
                fw = 0;
-            } else {
-               fl &= ~STBSP__TRIPLET_COMMA; // if no leading zeros, then no commas
             }
          }
 
