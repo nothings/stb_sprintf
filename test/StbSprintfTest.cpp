@@ -669,6 +669,36 @@ void TestIssueCases(TestCases &Tests)
     {
         Tests.Expect("100 1,234,567 1,234.50", "%'d %'d %'.2f", 100, 1234567, 1234.5);
     }
+    if (Tests.WantsIssue(9))
+    {
+        const double Largest = std::numeric_limits<double>::max();
+        char Digits[310];
+        const int Count = stbsp_snprintf(Digits, sizeof(Digits), "%.0f", Largest);
+        Tests.Require(Count == 309 && Digits[309] == '\0' && std::memcmp(Digits, "17976931348623157", 17) == 0,
+                      "largest fixed-point magnitude");
+        if (Count == 309)
+        {
+            // Check grouping and field widths independently of the converter's low digits.
+            std::string Grouped(Digits, Count);
+            for (int Pos = Count - 3; Pos > 0; Pos -= 3)
+            {
+                Grouped.insert(Pos, 1, ',');
+            }
+            Tests.Expect("<-" + Grouped + ".00   >", "<%-'418.2f>", -Largest);
+            Tests.Expect(Grouped + ".0", "%#'.310g", Largest);
+        }
+        Tests.Expect("0." + std::string(323, '0') + "5", "%'.324f", 0x1p-1074);
+        Tests.Expect("0." + std::string(323, '0'), "%.323f", 0x1p-1074);
+        Tests.Compare("%+030.2f|%-28.20f|%#.0f", 1e20, 0x1p-20, 1e18);
+        Tests.Expect("0x1.fffffffffffffp+1023", "%.13a", Largest);
+        Tests.Expect("1.25000e+00", "%.5e", 1.25);
+        stbsp_set_separators('_', ',');
+        Tests.Expect("1_000_000,00 10_000_000,00 100_000_000,00", "%'.2f %'.2f %'.2f", 1e6, 1e7, 1e8);
+        stbsp_set_separators(',', '.');
+        Tests.Expect("11111111,11111111,11111111,11111111,11111111,11111111,11111111,11111111",
+                     "%'llb", std::numeric_limits<unsigned long long>::max());
+        Tests.Expect("0", "%'u", 0u);
+    }
     if (Tests.WantsIssue(10))
     {
         Tests.Expect("001", "%#.3o", 1u);

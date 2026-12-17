@@ -238,7 +238,9 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #endif
 
 #ifndef STB_SPRINTF_NOFLOAT
-// internal float utility functions
+// The converter writes up to 20 digits backwards in eight-digit chunks.
+// The rest of num holds the digits with separators and a decimal point.
+#define STBSP__DIGIT_SPACE 32
 static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, char *out, stbsp__int32 *decimal_pos, double value, stbsp__uint32 frac_digits);
 static stbsp__int32 stbsp__real_to_parts(stbsp__int64 *bits, stbsp__int32 *expo, double value);
 #define STBSP__SPECIAL 0x7000
@@ -388,6 +390,11 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       stbsp__int32 fw, pr, tz;
       stbsp__uint32 fl;
       char const *length;
+#ifndef STB_SPRINTF_NOFLOAT
+      stbsp__uint32 zero_at = 0;
+      stbsp__uint32 zero_run = 0;
+      int bGroupedZeros = 0;
+#endif
 
       // macros for the callback buffer stuff
       #define stbsp__chk_cb_bufL(bytes)                        \
@@ -613,7 +620,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
       // handle each replacement
       switch (f[0]) {
-         #define STBSP__NUMSZ 512 // big enough for e308 (with commas) or e-307
+         #define STBSP__NUMSZ 72 // 64 binary digits and seven separators
          char num[STBSP__NUMSZ];
          char lead[8];
          char tail[8];
@@ -743,7 +750,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
          // Six hex digits cover 24 fraction bits. Use all 52 if any lower bit is set.
          pr = (pr >= 0) ? pr : ((n64 & 0x0fffffff) ? 13 : 6);
-         s = num + 64;
+         s = num + STBSP__DIGIT_SPACE;
 
          stbsp__lead_sign(fl, lead);
 
@@ -802,8 +809,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
 
          dp = (int)(s - sn);
-         l = (int)(s - (num + 64));
-         s = num + 64;
+         l = (int)(s - (num + STBSP__DIGIT_SPACE));
+         s = num + STBSP__DIGIT_SPACE;
          cs = 1 + (3 << 24);
          goto scopy;
 
@@ -860,7 +867,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          if (dp == STBSP__SPECIAL) {
             goto flt_special;
          }
-         s = num + 64;
+         s = num + STBSP__DIGIT_SPACE;
          // handle leading chars
          *s++ = sn[0];
 
@@ -934,120 +941,55 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             pr = 0;
             goto scopy;
          }
-         s = num + 64;
+         s = num + STBSP__DIGIT_SPACE;
 
-         // handle the three decimal varieties
-         if (dp <= 0) {
-            stbsp__int32 i;
-            // handle 0.000*000xxxx
-            *s++ = '0';
-            if (pr || (fl & STBSP__LEADING_0X))
+         // The exponent can imply hundreds of zeros on one side of the point.
+         // Count their output width, including grouping, without storing them.
+         if (dp > 0)
+         {
+            for (n = 0; n < l && n < (stbsp__uint32)dp; ++n)
             {
-               *s++ = stbsp__period;
-            }
-            n = -dp;
-            if ((stbsp__int32)n > pr)
-               n = pr;
-            i = n;
-            while (i) {
-               if ((((stbsp__uintptr)s) & 3) == 0)
-                  break;
-               *s++ = '0';
-               --i;
-            }
-            while (i >= 4) {
-               stbsp__write32(s, 0x30303030);
-               s += 4;
-               i -= 4;
-            }
-            while (i) {
-               *s++ = '0';
-               --i;
-            }
-            if ((stbsp__int32)(l + n) > pr)
-               l = pr - n;
-            i = l;
-            while (i) {
-               *s++ = *sn++;
-               --i;
-            }
-            tz = pr - (n + l);
-            cs = 1 + (3 << 24); // how many tens did we write (for commas below)
-         } else {
-            cs = (fl & STBSP__TRIPLET_COMMA) ? ((600 - (stbsp__uint32)dp) % 3) : 0;
-            if ((stbsp__uint32)dp >= l) {
-               // handle xxxx000*000.0
-               n = 0;
-               for (;;) {
-                  if ((fl & STBSP__TRIPLET_COMMA) && (++cs == 4)) {
-                     cs = 0;
-                     *s++ = stbsp__comma;
-                  } else {
-                     *s++ = sn[n];
-                     ++n;
-                     if (n >= l)
-                        break;
-                  }
-               }
-               if (n < (stbsp__uint32)dp) {
-                  n = dp - n;
-                  if ((fl & STBSP__TRIPLET_COMMA) == 0) {
-                     while (n) {
-                        if ((((stbsp__uintptr)s) & 3) == 0)
-                           break;
-                        *s++ = '0';
-                        --n;
-                     }
-                     while (n >= 4) {
-                        stbsp__write32(s, 0x30303030);
-                        s += 4;
-                        n -= 4;
-                     }
-                  }
-                  while (n) {
-                     if ((fl & STBSP__TRIPLET_COMMA) && (++cs == 4)) {
-                        cs = 0;
-                        *s++ = stbsp__comma;
-                     } else {
-                        *s++ = '0';
-                        --n;
-                     }
-                  }
-               }
-               cs = (int)(s - (num + 64)) + (3 << 24); // cs is how many tens
-               if (pr || (fl & STBSP__LEADING_0X))
+               if (n && (fl & STBSP__TRIPLET_COMMA) && (dp - n) % 3 == 0)
                {
-                  *s++ = stbsp__period;
-                  tz = pr;
+                  *s++ = stbsp__comma;
                }
-            } else {
-               // handle xxxxx.xxxx000*000
-               n = 0;
-               for (;;) {
-                  if ((fl & STBSP__TRIPLET_COMMA) && (++cs == 4)) {
-                     cs = 0;
-                     *s++ = stbsp__comma;
-                  } else {
-                     *s++ = sn[n];
-                     ++n;
-                     if (n >= (stbsp__uint32)dp)
-                        break;
-                  }
-               }
-               cs = (int)(s - (num + 64)) + (3 << 24); // cs is how many tens
-               if (pr || (fl & STBSP__LEADING_0X))
-               {
-                  *s++ = stbsp__period;
-               }
-               if ((l - dp) > (stbsp__uint32)pr)
-                  l = pr + dp;
-               while (n < l) {
-                  *s++ = sn[n];
-                  ++n;
-               }
-               tz = pr - (l - dp);
+               *s++ = sn[n];
             }
+            sn += n;
+            l -= n;
+            zero_at = (stbsp__uint32)(s - (num + STBSP__DIGIT_SPACE));
+            zero_run = dp - n;
+            if (fl & STBSP__TRIPLET_COMMA)
+            {
+               bGroupedZeros = 1;
+               zero_run += zero_run / 3;
+            }
+            cs = zero_at + zero_run + (3 << 24);
          }
+         else
+         {
+            *s++ = '0';
+            cs = 1 + (3 << 24);
+         }
+         if (pr || (fl & STBSP__LEADING_0X))
+         {
+            *s++ = stbsp__period;
+         }
+         if (dp < 0)
+         {
+            zero_at = (stbsp__uint32)(s - (num + STBSP__DIGIT_SPACE));
+            zero_run = -dp < pr ? -dp : pr;
+            pr -= (stbsp__int32)zero_run;
+         }
+         if (l > (stbsp__uint32)pr)
+         {
+            l = pr;
+         }
+         for (n = 0; n < l; ++n)
+         {
+            *s++ = sn[n];
+         }
+         tz = pr - (stbsp__int32)l;
          pr = 0;
 
          // handle k,m,g,t
@@ -1076,9 +1018,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          };
 
       flt_lead:
-         // get the length that we copied
-         l = (stbsp__uint32)(s - (num + 64));
-         s = num + 64;
+         // Field width includes the implied zeros and their separators.
+         l = (stbsp__uint32)(s - (num + STBSP__DIGIT_SPACE)) + zero_run;
+         s = num + STBSP__DIGIT_SPACE;
          goto scopy;
 #endif
 
@@ -1247,8 +1189,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                }
             }
             if (n64 == 0) {
-               if ((s[0] == '0') && (s != (num + STBSP__NUMSZ)))
+               if (s != num + STBSP__NUMSZ && s[0] == '0')
+               {
                   ++s;
+               }
                break;
             }
             while (s != o)
@@ -1397,9 +1341,17 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__chk_cb_buf(1);
          }
 
-         // copy the string
+         // Copy the string, splitting fixed-point numbers at the implied zeros.
          n = l;
-         while (n) {
+#ifndef STB_SPRINTF_NOFLOAT
+         if (zero_run)
+         {
+            n = zero_at;
+         }
+      copy_segment:
+#endif
+         while (n)
+         {
             stbsp__int32 i;
             stbsp__cb_buf_clamp(i, n);
             n -= i;
@@ -1418,6 +1370,27 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             }
             stbsp__chk_cb_buf(1);
          }
+
+#ifndef STB_SPRINTF_NOFLOAT
+         if (zero_run)
+         {
+            n = l - zero_at - zero_run;
+            while (zero_run)
+            {
+               stbsp__int32 i;
+               stbsp__cb_buf_clamp(i, zero_run);
+               while (i)
+               {
+                  // Counting from the point keeps groups intact across callbacks.
+                  *bf++ = bGroupedZeros && (zero_run % 4 == 0) ? stbsp__comma : '0';
+                  --zero_run;
+                  --i;
+               }
+               stbsp__chk_cb_buf(1);
+            }
+            goto copy_segment;
+         }
+#endif
 
          // copy trailing zeros
          while (tz) {
@@ -1932,7 +1905,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
    }
 
    // convert to string
-   out += 64;
+   out += STBSP__DIGIT_SPACE;
    e = 0;
    for (;;) {
       stbsp__uint32 n;
@@ -1975,6 +1948,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
 #undef stbsp__ddmultlo
 #undef stbsp__ddmultlos
 #undef STBSP__SPECIAL
+#undef STBSP__DIGIT_SPACE
 #undef STBSP__COPYFP
 
 #endif // STB_SPRINTF_NOFLOAT

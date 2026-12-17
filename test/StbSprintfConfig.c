@@ -1,6 +1,7 @@
 // Standalone C checks for targets without a C++ runtime.
 // cc -O3 -std=c99 -fsanitize=alignment -fno-sanitize-recover=alignment StbSprintfConfig.c
 // gcc -Wall -Wextra -pedantic-errors -Werror=format StbSprintfConfig.c
+// gcc -O2 -Werror -Wstack-usage=384 -DSTB_SPRINTF_NOFLOAT -DSTB_SPRINTF_MIN=4 StbSprintfConfig.c
 #define STB_SPRINTF_NO_FORMAT_CHECK
 #ifndef STB_SPRINTF_MIN
 #define STB_SPRINTF_MIN 7
@@ -99,8 +100,30 @@ static int check_grouped_formats(void)
     return 0;
 }
 
+static int check_number_buffer(void)
+{
+    static const char Expected[] = "0b11111111,11111111,11111111,11111111,11111111,11111111,11111111,11111111";
+    char Text[sizeof(Expected) + 1];
+    Text[sizeof(Expected)] = '~';
+    if (stbsp_snprintf(Text, sizeof(Expected), "%#'llb", ~0ULL) != (int)sizeof(Expected) - 1 ||
+        memcmp(Text, Expected, sizeof(Expected)) != 0 || Text[sizeof(Expected)] != '~')
+    {
+        fputs("Maximum grouped binary conversion failed\n", stderr);
+        return 1;
+    }
+#ifdef STB_SPRINTF_NOFLOAT
+    if (stbsp_sprintf(Text, "%f:%d", 1.25, 42) != 11 || strcmp(Text, "No float:42") != 0)
+    {
+        fputs("Integer-only argument handling failed\n", stderr);
+        return 1;
+    }
+#endif
+    puts("#9: numeric scratch boundary OK");
+    return 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    return check_string_copies() || check_restricted_buffers() || check_grouped_formats();
+    return check_string_copies() || check_restricted_buffers() || check_grouped_formats() || check_number_buffer();
 }
