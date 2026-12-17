@@ -365,6 +365,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
    for (;;) {
       stbsp__int32 fw, pr, tz;
       stbsp__uint32 fl;
+      char const *length;
 
       // macros for the callback buffer stuff
       #define stbsp__chk_cb_bufL(bytes)                        \
@@ -530,7 +531,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
       }
 
-      // handle integer size overrides
+      // %n needs the exact pointer type even when several lengths have the same width.
+      length = f;
       switch (f[0]) {
       // are we halfwidth?
       case 'h':
@@ -621,11 +623,60 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          cs = 0;
          goto scopy;
 
-      case 'n': // weird write-bytes specifier
+      case 'n':
       {
-         int *d = va_arg(va, int *);
-         *d = tlen + (int)(bf - buf);
-      } break;
+         int const count = tlen + (int)(bf - buf);
+         switch (length[0])
+         {
+         case 'h':
+            if (length[1] == 'h')
+            {
+               *va_arg(va, signed char *) = (signed char)count;
+            }
+            else
+            {
+               *va_arg(va, short *) = (short)count;
+            }
+            break;
+         case 'l':
+            if (length[1] == 'l')
+            {
+               *va_arg(va, stbsp__int64 *) = count;
+            }
+            else
+            {
+               *va_arg(va, long *) = count;
+            }
+            break;
+         case 'j':
+#ifdef INTMAX_MAX
+            *va_arg(va, intmax_t *) = count;
+#else
+            *va_arg(va, stbsp__int64 *) = count;
+#endif
+            break;
+         case 'I':
+            if (length[1] == '6')
+            {
+               *va_arg(va, stbsp__int64 *) = count;
+               break;
+            }
+            if (length[1] == '3')
+            {
+               *va_arg(va, int *) = count;
+               break;
+            }
+            // fall through
+         case 'z': // ptrdiff_t is the signed counterpart of size_t on the supported ABIs.
+         case 't':
+            *va_arg(va, ptrdiff_t *) = count;
+            break;
+         default:
+            *va_arg(va, int *) = count;
+            break;
+         }
+         break;
+      }
 
 #ifdef STB_SPRINTF_NOFLOAT
       case 'A':              // float

@@ -727,6 +727,29 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("inf INF nan", "%g %G %f", Infinity, Infinity, Nan);
         Tests.Expect("1.000000", "%F", 1.0);
     }
+    if (Tests.WantsIssue(31))
+    {
+        signed char Bytes[] = { -1, 11, 12, 13 };
+        short Shorts[] = { -1, 14 };
+        int Count = -1;
+        long LongCount = -1;
+        long long WideCount = -1;
+        intmax_t MaxCount = -1;
+        std::make_signed<size_t>::type SizeCount = -1;
+        ptrdiff_t DiffCount = -1;
+        Tests.Expect(std::string(20, ' ') + "x///////!", "%21s%hhn/%hn/%n/%ln/%lln/%jn/%zn/%tn!", "x",
+                     Bytes, Shorts, &Count, &LongCount, &WideCount, &MaxCount, &SizeCount, &DiffCount);
+        Tests.Require(Bytes[0] == 21 && Bytes[1] == 11 && Bytes[2] == 12 && Bytes[3] == 13, "%hhn extent");
+        Tests.Require(Shorts[0] == 22 && Shorts[1] == 14, "%hn extent");
+        Tests.Require(Count == 23 && LongCount == 24 && WideCount == 25, "%n, %ln, %lln");
+        Tests.Require(MaxCount == 26 && SizeCount == 27 && DiffCount == 28, "%jn, %zn, %tn");
+        Tests.Expect("abc", "a%I32nb%I64nc%In", &Count, &WideCount, &DiffCount);
+        Tests.Require(Count == 1 && WideCount == 2 && DiffCount == 3, "Microsoft count lengths");
+        char Text[4];
+        const char *Format = "%600s%hn!";
+        const int Length = stbsp_snprintf(Text, sizeof(Text), Format, "end", Shorts);
+        Tests.Require(Length == 601 && Shorts[0] == 600 && Shorts[1] == 14, "%hn after truncation");
+    }
     if (Tests.WantsIssue(32))
     {
         Tests.Known("#32", "23", "123", "%hhx", 0x123);
