@@ -1054,6 +1054,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          goto scopy;
 
       case 'u': // unsigned
+         fl &= ~(STBSP__LEADINGPLUS | STBSP__LEADINGSPACE);
+         // fall through
       case 'i':
       case 'd': // integer
          // get the integer and abs it
