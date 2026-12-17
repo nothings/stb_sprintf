@@ -1,0 +1,1182 @@
+// c++ -std=c++17 -O2 -pthread StbSprintfTest.cpp -o tests
+// cl /std:c++17 /EHsc /O2 StbSprintfTest.cpp
+// --strict makes exact, documented differences count as failures. --full runs long sweeps.
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef STB_SPRINTF_MIN
+#define STB_SPRINTF_MIN 19 // Exercise partial chunks, including in the middle of a number.
+#endif
+#include "../stb_sprintf.h"
+#define STB_SPRINTF_IMPLEMENTATION
+#include "../stb_sprintf.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <vector>
+#include "ThirdPartyCases.h"
+
+namespace
+{
+constexpr int Capacity = 4096;
+constexpr char Guard = '~';
+static_assert(STB_SPRINTF_MIN >= 4 && STB_SPRINTF_MIN < Capacity);
+static_assert(sizeof(float) == 4 && sizeof(double) == 8 && sizeof(int) == 4);
+
+template <class To, class From>
+To CopyBits(From Value)
+{
+    static_assert(sizeof(To) == sizeof(From));
+    To Result;
+    std::memcpy(&Result, &Value, sizeof(Result));
+    return Result;
+}
+
+struct Capture
+{
+    char Chunks[2][STB_SPRINTF_MIN + 1];
+    char Bytes[Capacity];
+    int Size = 0;
+    int Next = 0;
+    bool bValid = true;
+
+    Capture()
+    {
+        for (char (&Chunk)[STB_SPRINTF_MIN + 1] : Chunks)
+        {
+            Chunk[STB_SPRINTF_MIN] = Guard;
+        }
+    }
+
+    static char *Collect(const char *Data, void *User, int Length)
+    {
+        Capture &State = *static_cast<Capture *>(User);
+        if (Data != State.Chunks[State.Next] || Length < 0 || Length > STB_SPRINTF_MIN ||
+            Data[STB_SPRINTF_MIN] != Guard || Length > Capacity - State.Size)
+        {
+            State.bValid = false;
+            return nullptr;
+        }
+        std::memcpy(State.Bytes + State.Size, Data, Length);
+        State.Size += Length;
+        State.Next ^= 1;
+        return State.Chunks[State.Next];
+    }
+};
+
+struct TestCases
+{
+    bool bStrict = false;
+    int Count = 0;
+    int Failed = 0;
+    int Differences = 0;
+    int SelectedIssue = 0;
+
+    bool WantsIssue(int Number) const
+    {
+        return SelectedIssue == 0 || SelectedIssue == Number;
+    }
+
+    void Fail(const char *Format, const char *Reason)
+    {
+        ++Failed;
+        if (Failed <= 20)
+        {
+            std::printf("  FAIL case %d [%s]: %s\n", Count, Format, Reason);
+        }
+    }
+
+    void Require(bool bSuccess, const char *Name)
+    {
+        ++Count;
+        if (!bSuccess)
+        {
+            Fail(Name, "check failed");
+        }
+    }
+
+    void ReportDifference(const char *Issue, const char *Format, const std::string &Expected, const std::string &Actual)
+    {
+        ++Differences;
+        if (bStrict)
+        {
+            std::printf("  DIFFERENCE %s [%s]: expected '%.*s', got '%.*s'\n", Issue, Format,
+                        static_cast<int>(Expected.size()), Expected.data(), static_cast<int>(Actual.size()), Actual.data());
+        }
+    }
+
+    void CheckOutput(const std::string &Expected, const char *Issue, const std::string &Alternate,
+                     const char *Format, va_list Arguments)
+    {
+        ++Count;
+        char Text[Capacity + 1];
+        std::memset(Text, Guard, sizeof(Text));
+        va_list Args;
+        va_copy(Args, Arguments);
+        const int Length = stbsp_vsprintf(Text, Format, Args);
+        va_end(Args);
+        if (Length < 0 || Length >= Capacity || Text[Length] != '\0' || Text[Length + 1] != Guard)
+        {
+            Fail(Format, "vsprintf length or termination");
+            return;
+        }
+        const std::string Actual(Text, Length);
+        if (Actual != Expected)
+        {
+            // Only the precise alternative is recognized. A third result always fails.
+            if (!Issue || Actual != Alternate)
+            {
+                Fail(Format, "vsprintf bytes");
+                if (Failed <= 20)
+                {
+                    std::printf("    expected %zu '%.*s', got %d '%.*s'\n", Expected.size(),
+                                static_cast<int>(Expected.size()), Expected.data(), Length, Length, Text);
+                }
+                return;
+            }
+            ReportDifference(Issue, Format, Expected, Actual);
+        }
+
+        Capture State;
+        va_copy(Args, Arguments);
+        const int Streamed = stbsp_vsprintfcb(Capture::Collect, &State, State.Chunks[0], Format, Args);
+        va_end(Args);
+        if (!State.bValid || Streamed != Length || State.Size != Length || std::memcmp(Text, State.Bytes, Length))
+        {
+            Fail(Format, "callback chunks, guard, or length");
+            return;
+        }
+
+        va_copy(Args, Arguments);
+        const int Counted = stbsp_vsnprintf(nullptr, 0, Format, Args);
+        va_end(Args);
+        if (Counted != Length)
+        {
+            Fail(Format, "vsnprintf length-only result");
+            return;
+        }
+        const int Bounds[] = { 1, std::max(1, Length), Length + 1, STB_SPRINTF_MIN - 1, STB_SPRINTF_MIN, STB_SPRINTF_MIN + 1 };
+        for (int Bound : Bounds)
+        {
+            char Buffer[Capacity + 2];
+            std::memset(Buffer, Guard, Bound + 2);
+            va_copy(Args, Arguments);
+            const int Written = stbsp_vsnprintf(Buffer + 1, Bound, Format, Args);
+            va_end(Args);
+            const int Kept = std::min(Bound - 1, Length);
+            if (Written != Length || std::memcmp(Buffer + 1, Text, Kept) || Buffer[1 + Kept] != '\0' ||
+                Buffer[0] != Guard || Buffer[Bound + 1] != Guard)
+            {
+                Fail(Format, "vsnprintf prefix, guard, length, or termination");
+                if (Failed <= 20)
+                {
+                    std::printf("    capacity %d, expected return %d, got %d\n", Bound, Length, Written);
+                }
+                return;
+            }
+        }
+    }
+
+    void Expect(const std::string &Expected, const char *Format, ...)
+    {
+        va_list Args;
+        va_start(Args, Format);
+        CheckOutput(Expected, nullptr, {}, Format, Args);
+        va_end(Args);
+    }
+
+    void Known(const char *Issue, const std::string &Expected, const std::string &Alternate, const char *Format, ...)
+    {
+        va_list Args;
+        va_start(Args, Format);
+        CheckOutput(Expected, Issue, Alternate, Format, Args);
+        va_end(Args);
+    }
+
+    void Compare(const char *Format, ...)
+    {
+        char Reference[Capacity];
+        va_list Args;
+        va_start(Args, Format);
+        const int Length = std::vsnprintf(Reference, sizeof(Reference), Format, Args);
+        va_end(Args);
+        if (Length < 0 || Length >= Capacity)
+        {
+            Require(false, "reference formatting");
+            return;
+        }
+        va_start(Args, Format);
+        CheckOutput(std::string(Reference, Length), nullptr, {}, Format, Args);
+        va_end(Args);
+    }
+
+    void Run(const char *Name, void (*CheckGroup)(TestCases &))
+    {
+        const int Start = Count;
+        const int PriorFailures = Failed;
+        const int PriorDifferences = Differences;
+        CheckGroup(*this);
+        std::printf("%-22s %5d checks, %d unexpected, %d known differences\n", Name, Count - Start,
+                    Failed - PriorFailures, Differences - PriorDifferences);
+    }
+};
+
+void TestBuffers(TestCases &Tests)
+{
+    char Buffer[1024];
+    const char *Format = "hello world wtf %s\n";
+    int Length = stbsp_snprintf(Buffer, 10, Format, "and stuff");
+    Tests.Require(Length == 26 && std::strcmp(Buffer, "hello wor") == 0, "snprintf truncation");
+    Tests.Require(stbsp_snprintf(nullptr, 0, Format, "and stuff") == Length, "snprintf count");
+    Length = stbsp_sprintf(Buffer, "%d  %600s", 3, "abc");
+    Tests.Require(Length == 603 && std::strlen(Buffer) == 603, "sprintf long field");
+    Length = stbsp_snprintf(Buffer, 550, "%d  %600s", 3, "abc");
+    Tests.Require(Length == 603 && std::strlen(Buffer) == 549, "snprintf long field");
+    Length = stbsp_snprintf(Buffer, 600, "%510s     %c", "a", 'b');
+    Tests.Require(Length == 516 && Buffer[515] == 'b' && Buffer[516] == '\0', "snprintf chunk boundary");
+    Tests.Compare("%s/%s", "hello", "world");
+    Tests.Compare("%*.*d/%.3s/%%", 27, 8, -51, "abcdef");
+    Tests.Expect(std::string("X\0X", 3), "X%cX", 0);
+    Tests.Expect("", "");
+    int Position = -1;
+    Tests.Expect("aaa ", "%.3s %n", "aaaaaaaaaaaaa", &Position);
+    Tests.Require(Position == 4, "%n");
+    Position = -1;
+    Length = stbsp_snprintf(Buffer, 10, "%600s%n!", "end", &Position);
+    Tests.Require(Length == 601 && Position == 600, "count across callback chunks");
+    stbsp_set_separators(' ', ',');
+    Tests.Expect("12 345,678900", "%'f", 12345.6789);
+    stbsp_set_separators(',', '.');
+    Tests.Expect("12,345.50", "%'.2f", 12345.5);
+}
+
+void TestExtensions(TestCases &Tests)
+{
+    Tests.Expect("4,000,000,000", "%'u", 4000000000u);
+    Tests.Expect("18,400,000,000,000,000,000", "%'llu", 18400000000000000000ULL);
+
+    Tests.Expect("                  1 bytes", "%$$$'20dbytes", 1);
+    Tests.Expect("               1.2 Kbytes", "%$$$'20dbytes", 1222);
+    Tests.Expect("               3.3 Mbytes", "%$$$'20dbytes", 3444555);
+    Tests.Expect("               6.3 Gbytes", "%$$$'20lldbytes", 6777888999LL);
+    Tests.Expect("               9.0 Tbytes", "%$$$'20lldbytes", 9888777666555LL);
+    Tests.Expect("           1,516.0 Tbytes", "%$$$'20lldbytes", 1666888777666555LL);
+
+    Tests.Expect("                  1 bytes", "%$$$'20.2dbytes", 1);
+    Tests.Expect("              1.19 Kbytes", "%$$$'20.2dbytes", 1222);
+    Tests.Expect("              3.28 Mbytes", "%$$$'20.2dbytes", 3444555);
+    Tests.Expect("              6.31 Gbytes", "%$$$'20.2lldbytes", 6777888999LL);
+    Tests.Expect("             -8.99 Tbytes", "%$$$'20.2lldbytes", -9888777666555LL);
+    Tests.Expect("          1,516.03 Tbytes", "%$$$'20.2lldbytes", 1666888777666555LL);
+
+    Tests.Expect("000,000,000,000,001 bytes", "%#$$$'020.2dbytes", 1);
+    Tests.Expect("000,000,000,001.19 Kbytes", "%#$$$'020.2dbytes", 1222);
+    Tests.Expect("000,000,000,003.28 Mbytes", "%#$$$'020.2dbytes", 3444555);
+    Tests.Expect("000,000,000,006.31 Gbytes", "%#$$$'020.2lldbytes", 6777888999LL);
+    Tests.Expect("-00,000,000,008.99 Tbytes", "%#$$$'020.2lldbytes", -9888777666555LL);
+    Tests.Expect("000,000,001,516.03 Tbytes", "%#$$$'020.2lldbytes", 1666888777666555LL);
+
+    Tests.Expect("                   f", "%'20x", 0xfu);
+    Tests.Expect("                ffff", "%'20x", 0xffffu);
+    Tests.Expect("            fff,ffff", "%'20x", 0xfffffffu);
+
+    Tests.Expect(",0000,0000,0000,000f", "%'020x", 0xfu);
+    Tests.Expect(",0000,0000,0000,ffff", "%'020x", 0xffffu);
+    Tests.Expect(",0000,0000,0fff,ffff", "%'020x", 0xfffffffu);
+
+    Tests.Expect("                   7", "%'20o", 07u);
+    Tests.Expect("                 777", "%'20o", 0777u);
+    Tests.Expect("             777,777", "%'20o", 0777777u);
+
+    Tests.Expect(",000,000,000,000,007", "%'020o", 07u);
+    Tests.Expect(",000,000,000,000,777", "%'020o", 0777u);
+    Tests.Expect(",000,000,000,777,777", "%'020o", 0777777u);
+
+    Tests.Expect("                 101", "%'20b", 5u);
+    Tests.Expect("            10100101", "%'20b", 0xa5u);
+    Tests.Expect("        101,10100101", "%'20b", 0x5a5u);
+
+    Tests.Expect("00,00000000,00000101", "%'020b", 5u);
+    Tests.Expect("00,00000000,10100101", "%'020b", 0xa5u);
+    Tests.Expect("00,00000101,10100101", "%'020b", 0x5a5u);
+
+    Tests.Expect("                 0xf", "%#'20x", 0xfu);
+    Tests.Expect("              0xffff", "%#'20x", 0xffffu);
+    Tests.Expect("          0xfff,ffff", "%#'20x", 0xfffffffu);
+
+    Tests.Expect("0x000,0000,0000,000f", "%#'020x", 0xfu);
+    Tests.Expect("0x000,0000,0000,ffff", "%#'020x", 0xffffu);
+    Tests.Expect("0x000,0000,0fff,ffff", "%#'020x", 0xfffffffu);
+
+    Tests.Expect("                  07", "%#'20o", 07u);
+    Tests.Expect("                0777", "%#'20o", 0777u);
+    Tests.Expect("            0777,777", "%#'20o", 0777777u);
+
+    Tests.Expect("0000,000,000,000,007", "%#'020o", 07u);
+    Tests.Expect("0000,000,000,000,777", "%#'020o", 0777u);
+    Tests.Expect("0000,000,000,777,777", "%#'020o", 0777777u);
+
+    Tests.Expect("               0b101", "%#'20b", 5u);
+    Tests.Expect("          0b10100101", "%#'20b", 0xa5u);
+    Tests.Expect("      0b101,10100101", "%#'20b", 0x5a5u);
+
+    Tests.Expect("0b00000000,00000101", "%#'019b", 5u);
+    Tests.Expect("0b00000000,10100101", "%#'019b", 0xa5u);
+    Tests.Expect("0b00000101,10100101", "%#'019b", 0x5a5u);
+
+    Tests.Expect("                   1", "%'20d", 1);
+    Tests.Expect("                  11", "%'20d", 11);
+    Tests.Expect("                -111", "%'20d", -111);
+    Tests.Expect("               1,111", "%'20d", 1111);
+    Tests.Expect("          -1,111,111", "%'20d", -1111111);
+
+    Tests.Expect(",000,000,000,000,001", "%'020d", 1);
+    Tests.Expect(",000,000,000,000,011", "%'020d", 11);
+    Tests.Expect("-000,000,000,000,111", "%'020d", -111);
+    Tests.Expect(",000,000,000,001,111", "%'020d", 1111);
+    Tests.Expect("-000,000,001,111,111", "%'020d", -1111111);
+
+#ifdef STB_SPRINTF_MSVC_MODE
+    Tests.Expect("         1.2346e-001", "%'20.4e", 0.1234567123456);
+    Tests.Expect("        -1.2346e+000", "%'20.4e", -1.234567123456);
+    Tests.Expect("         1.2346e+001", "%'20.4e", 12.34567123456);
+    Tests.Expect("        -1.2346e+002", "%'20.4e", -123.4567123456);
+    Tests.Expect("         1.2346e+003", "%'20.4e", 1234.567123456);
+    Tests.Expect("        -1.2346e+004", "%'20.4e", -12345.67123456);
+    Tests.Expect("         1.2346e+005", "%'20.4e", 123456.7123456);
+    Tests.Expect("        -1.2346e+006", "%'20.4e", -1234567.123456);
+    Tests.Expect("        -1.0000e+006", "%'20.4e", -1000000.000000);
+
+    Tests.Expect("00,000,001.2346e-001", "%'020.4e", 0.1234567123456);
+    Tests.Expect("-0,000,001.2346e+000", "%'020.4e", -1.234567123456);
+    Tests.Expect("00,000,001.2346e+001", "%'020.4e", 12.34567123456);
+    Tests.Expect("-0,000,001.2346e+002", "%'020.4e", -123.4567123456);
+    Tests.Expect("00,000,001.2346e+003", "%'020.4e", 1234.567123456);
+    Tests.Expect("-0,000,001.2346e+004", "%'020.4e", -12345.67123456);
+    Tests.Expect("00,000,001.2346e+005", "%'020.4e", 123456.7123456);
+    Tests.Expect("-0,000,001.2346e+006", "%'020.4e", -1234567.123456);
+    Tests.Expect("-0,000,001.0000e+006", "%'020.4e", -1000000.000000);
+
+    Tests.Expect("000,000x1.f9adbedfefbeb000p-4", "%#'029.16a", 0.1234567123456);
+#else
+    Tests.Expect("          1.2346e-01", "%'20.4e", 0.1234567123456);
+    Tests.Expect("         -1.2346e+00", "%'20.4e", -1.234567123456);
+    Tests.Expect("          1.2346e+01", "%'20.4e", 12.34567123456);
+    Tests.Expect("         -1.2346e+02", "%'20.4e", -123.4567123456);
+    Tests.Expect("          1.2346e+03", "%'20.4e", 1234.567123456);
+    Tests.Expect("         -1.2346e+04", "%'20.4e", -12345.67123456);
+    Tests.Expect("          1.2346e+05", "%'20.4e", 123456.7123456);
+    Tests.Expect("         -1.2346e+06", "%'20.4e", -1234567.123456);
+    Tests.Expect("         -1.0000e+06", "%'20.4e", -1000000.000000);
+
+    Tests.Expect("000,000,001.2346e-01", "%'020.4e", 0.1234567123456);
+    Tests.Expect("-00,000,001.2346e+00", "%'020.4e", -1.234567123456);
+    Tests.Expect("000,000,001.2346e+01", "%'020.4e", 12.34567123456);
+    Tests.Expect("-00,000,001.2346e+02", "%'020.4e", -123.4567123456);
+    Tests.Expect("000,000,001.2346e+03", "%'020.4e", 1234.567123456);
+    Tests.Expect("-00,000,001.2346e+04", "%'020.4e", -12345.67123456);
+    Tests.Expect("000,000,001.2346e+05", "%'020.4e", 123456.7123456);
+    Tests.Expect("-00,000,001.2346e+06", "%'020.4e", -1234567.123456);
+    Tests.Expect("-00,000,001.0000e+06", "%'020.4e", -1000000.000000);
+
+    Tests.Expect("0x000,001.f9adbedfefbeb000p-4", "%#'029.16a", 0.1234567123456);
+#endif
+
+    Tests.Expect("              0.1235", "%'20.4f", 0.1234567123456);
+    Tests.Expect("             -1.2346", "%'20.4f", -1.234567123456);
+    Tests.Expect("             12.3457", "%'20.4f", 12.34567123456);
+    Tests.Expect("           -123.4567", "%'20.4f", -123.4567123456);
+    Tests.Expect("          1,234.5671", "%'20.4f", 1234.567123456);
+    Tests.Expect("        -12,345.6712", "%'20.4f", -12345.67123456);
+    Tests.Expect("        123,456.7123", "%'20.4f", 123456.7123456);
+    Tests.Expect("     -1,234,567.1235", "%'20.4f", -1234567.123456);
+    Tests.Expect("     -1,000,000.0000", "%'20.4f", -1000000.000000);
+
+    Tests.Expect("00,000,000,000.1235", "%'019.4f", 0.1234567123456);
+    Tests.Expect("-0,000,000,001.2346", "%'019.4f", -1.234567123456);
+    Tests.Expect("00,000,000,012.3457", "%'019.4f", 12.34567123456);
+    Tests.Expect("-0,000,000,123.4567", "%'019.4f", -123.4567123456);
+    Tests.Expect("00,000,001,234.5671", "%'019.4f", 1234.567123456);
+    Tests.Expect("-0,000,012,345.6712", "%'019.4f", -12345.67123456);
+    Tests.Expect("00,000,123,456.7123", "%'019.4f", 123456.7123456);
+    Tests.Expect("-0,001,234,567.1235", "%'019.4f", -1234567.123456);
+    Tests.Expect("-0,001,000,000.0000", "%'019.4f", -1000000.000000);
+
+    Tests.Expect("1.2 kbytes", "%$dbytes", 1222);
+    Tests.Expect("3.44 Mbytes", "%$.2dbytes", 3444555);
+    Tests.Expect("3.28 Mibytes", "%$$.2dbytes", 3444555);
+    Tests.Expect("-8.99TiB", "%_$$.2lldB", -9888777666555LL);
+}
+
+void TestStrings(TestCases &Tests)
+{
+    for (const char *Format : { "%s", "%50s", "%-50s", "%50.3s", "%2.4s", "%-50.3s", "%-2.4s" })
+    {
+        Tests.Compare(Format, "string");
+    }
+    std::string LongString;
+    for (int Index = 0; Index < 101; ++Index)
+    {
+        LongString += "string";
+    }
+    constexpr char Format[] = "longstringlongstringlongstringlongstringlongstring"
+                              "longstringlongstringlongstringlongstring%.16s";
+    for (int Offset = 0; Offset < 4; ++Offset)
+    {
+        Tests.Compare("%.16s", LongString.c_str() + Offset);
+        Tests.Compare("%s", LongString.c_str() + Offset);
+        Tests.Compare(Format + Offset, LongString.c_str() + Offset);
+    }
+    Tests.Compare("%c", 'a');
+    Tests.Compare("%50c", 'b');
+    Tests.Compare("%-50c", 'c');
+    // Precision on %c is an extension; do not pass it to the reference library.
+    Tests.Expect(std::string(49, ' ') + "d", "%50.3c", 'd');
+    Tests.Expect(" e", "%2.4c", 'e');
+    Tests.Expect("f" + std::string(49, ' '), "%-50.3c", 'f');
+    Tests.Expect("g ", "%-2.4c", 'g');
+}
+
+void TestPointer(TestCases &Tests, uintptr_t Value)
+{
+    // libc is free to choose a different pointer spelling, even for null.
+    char Digits[2 * sizeof(void *) + 1];
+    std::snprintf(Digits, sizeof(Digits), "%0*llx", static_cast<int>(2 * sizeof(void *)),
+                  static_cast<unsigned long long>(Value));
+    void *Pointer = reinterpret_cast<void *>(Value);
+    const std::string Wide(20 - std::strlen(Digits), ' ');
+    const std::string Narrow(std::strlen(Digits) < 10 ? 10 - std::strlen(Digits) : 0, ' ');
+    Tests.Expect(Digits, "%p", Pointer);
+    Tests.Expect(Wide + Digits, "%20p", Pointer);
+    Tests.Expect(Wide + Digits, "%20.5p", Pointer);
+    Tests.Expect(Digits + Wide, "%-20.5p", Pointer);
+    Tests.Expect(Digits, "%5.20p", Pointer);
+    Tests.Expect(Digits, "%-5.20p", Pointer);
+    Tests.Expect(Wide + Digits, "%020p", Pointer);
+    Tests.Expect(Wide + Digits, "%*p", 20, Pointer);
+    Tests.Expect(Narrow + Digits, "%10p", Pointer);
+    Tests.Expect(Narrow + Digits, "%10.5p", Pointer);
+    Tests.Expect(Narrow + Digits, "%010p", Pointer);
+}
+
+void TestIntegers(TestCases &Tests)
+{
+    constexpr int Values[] = { 0, 1, 12, 123, 1234, 12345, -1, -12, -123, -1234, 0x7fffffff, 0x8000000 };
+    for (int Value : Values)
+    {
+        const unsigned Unsigned = static_cast<unsigned>(Value);
+        const long long Wide = Value < 0 ? Value : Value * 0x100000001LL;
+        const unsigned long long Bits = static_cast<unsigned long long>(Wide);
+        for (const char *Format : { "%d", "%10d", "%10.5d", "%50.20d", "%-10.5d", "%1.4d", "%-1.4d",
+                                    "% 010d", "% 10d", "%-010d", "%-10d", "%+010d", "%+10d", "%010d" })
+        {
+            Tests.Compare(Format, Value);
+        }
+        Tests.Compare("%*d", 20, Value);
+        for (const char *Format : { "%u", "%10u", "%10.5u", "%-10.5u", "%1.4u", "%-1.4u", "%010u",
+                                    "%o", "%#o", "%20o", "%20.5o", "%-20.5o", "%5.20o", "%-5.20o", "%020o",
+                                    "%x", "%#x", "%10x", "%10.5x", "%-10.5x", "%5.10x", "%-5.10x", "%010x",
+                                    "%X", "%#X", "%10X", "%10.5X", "%-10.5X", "%5.10X", "%-5.10X", "%010X" })
+        {
+            Tests.Compare(Format, Unsigned);
+        }
+        Tests.Compare("%*u", 20, Unsigned);
+        Tests.Compare("%*o", 30, Unsigned);
+        Tests.Compare("%*x", 20, Unsigned);
+        Tests.Compare("%*X", 20, Unsigned);
+        for (const char *Format : { "%lld", "%20lld", "%20.5lld", "% 020lld", "% 20lld", "%-020lld",
+                                    "%-20lld", "%+020lld", "%+20lld", "%020lld" })
+        {
+            Tests.Compare(Format, Wide);
+        }
+        Tests.Compare("%*lld", 20, Wide);
+        for (const char *Format : { "%llu", "%20llu", "%20.5llu", "%020llu",
+                                    "%llo", "%#llo", "%40llo", "%40.5llo", "%040llo",
+                                    "%llx", "%#llx", "%20llx", "%20.5llx", "%020llx",
+                                    "%llX", "%#llX", "%20llX", "%20.5llX", "%020llX" })
+        {
+            Tests.Compare(Format, Bits);
+        }
+        Tests.Compare("%*llu", 20, Bits);
+        Tests.Compare("%*llo", 40, Bits);
+        Tests.Compare("%*llx", 30, Bits);
+        for (int Width = 0; Width <= 20; ++Width)
+        {
+            for (int Precision = 0; Precision <= 20; ++Precision)
+            {
+                Tests.Compare("%*.*llX", Width, Precision, Bits);
+            }
+        }
+        TestPointer(Tests, static_cast<uintptr_t>(Bits));
+    }
+}
+
+void TestRounding(TestCases &Tests)
+{
+    // The transition to scientific notation in %g depends on the rounded exponent.
+    constexpr double Fraction = 2.0 / 3.0;
+    for (double Value : { 2.0 / 30000, 2.0 / 3000, 2.0 / 300, 2.0 / 30, 6 + Fraction, 66 + Fraction,
+                          666 + Fraction, 6666 + Fraction, 66666 + Fraction })
+    {
+        Tests.Compare("%.4g\n", Value);
+        Tests.Compare("%.4f\n", Value);
+    }
+    for (double Value : { 0.1, 0.99, 0.0 })
+    {
+        Tests.Compare("%.f", Value);
+        Tests.Compare("%.g", Value);
+        Tests.Compare("%.e", Value);
+    }
+    for (double Value : { 0.0, 2.0, 0.5 })
+    {
+        Tests.Compare("%f", Value);
+        Tests.Compare("%e", Value);
+        Tests.Compare("%g", Value);
+    }
+    for (const char *Format : { "%f", "%e", "%g" })
+    {
+        Tests.Expect("nan", Format, CopyBits<double>(0x7ff8000000000000ULL));
+        Tests.Expect("-nan", Format, CopyBits<double>(0xfff8000000000000ULL));
+        Tests.Expect("inf", Format, CopyBits<double>(0x7ff0000000000000ULL));
+        Tests.Expect("-inf", Format, CopyBits<double>(0xfff0000000000000ULL));
+    }
+    Tests.Expect("0.000000", "%f", 0.0);
+    Tests.Expect("-0.000000", "%f", -0.0);
+    Tests.Expect("0.000000e+00", "%e", 0.0);
+    Tests.Expect("-0.000000e+00", "%e", -0.0);
+    Tests.Expect("0", "%g", 0.0);
+    Tests.Expect("-0", "%g", -0.0);
+    Tests.Compare("%#030.16a", 0.1234567123456);
+}
+
+// nothings/stb tests/test_sprintf.c (public domain or MIT). The mixed-argument
+// checks also exercise the argument list as it crosses a callback boundary.
+void TestStbExamples(TestCases &Tests)
+{
+    Tests.Expect("a b     1", "%c %s     %d", 'a', "b", 1);
+    Tests.Expect("abc     ", "%-8.3s", "abcdefgh");
+    Tests.Expect("+5", "%+2d", 5);
+    Tests.Expect("  6", "% 3i", 6);
+    Tests.Expect("-7  ", "%-4d", -7);
+    Tests.Expect("+0", "%+d", 0);
+    Tests.Expect("     00003:     00004", "%10.5d:%10.5d", 3, 4);
+    Tests.Expect("-100006789", "%d", -100006789);
+    Tests.Expect("20 0020", "%u %04u", 20u, 20u);
+    Tests.Expect("12 1e 3C", "%o %x %X", 10u, 30u, 60u);
+    Tests.Expect(" 12 1e 3C ", "%3o %2x %-3X", 10u, 30u, 60u);
+    Tests.Expect("012 0x1e 0X3C", "%#o %#x %#X", 10u, 30u, 60u);
+    Tests.Expect("", "%.0x", 0u);
+    Tests.Expect("33 555", "%hi %ld", 33, 555L);
+    Tests.Expect("9888777666", "%llu", 9888777666ULL);
+    Tests.Expect("-3.000000", "%f", -3.0);
+    Tests.Expect("-8.8888888800", "%.10f", -8.88888888);
+    Tests.Expect("880.0888888800", "%.10f", 880.08888888);
+    Tests.Expect("4.1", "%.1f", 4.1);
+    Tests.Expect(" 0", "% .0f", 0.1);
+    Tests.Expect("0.00", "%.2f", 1e-4);
+    Tests.Expect("-5.20", "%+4.2f", -5.2);
+    Tests.Expect("0.0       ", "%-10.1f", 0.0);
+    Tests.Expect("0.000001", "%f", 9.09834e-07);
+    Tests.Known("decimal digits", "38685626227668133590597632.0", "38685626227668133600000000.0", "%.1f", 0x1p85);
+    Tests.Known("decimal digits", "0.000000499999999999999977", "0.000000499999999999999978", "%.24f", 5e-7);
+    Tests.Expect("0.000000000000000020000000", "%.24f", 2e-17);
+    Tests.Expect("0.0000000100 100000000", "%.10f %.0f", 1e-8, 1e8);
+    Tests.Expect("100056789.0", "%.1f", 100056789.0);
+    Tests.Expect(" 1.23 %", "%*.*f %%", 5, 2, 1.23);
+    Tests.Expect("-3.000000e+00", "%e", -3.0);
+    Tests.Expect("4.1E+00", "%.1E", 4.1);
+    Tests.Expect("-5.20e+00", "%+4.2e", -5.2);
+    Tests.Expect("+0.3 -3", "%+g %+g", 0.3, -3.0);
+    Tests.Expect("4", "%.1G", 4.1);
+    Tests.Expect("-5.2", "%+4.2g", -5.2);
+    Tests.Expect("3e-300", "%g", 3e-300);
+    Tests.Expect("1", "%.0g", 1.2);
+    Tests.Expect(" 3.7 3.71", "% .3g %.3g", 3.704, 3.706);
+    Tests.Expect("2e-315:1e+308", "%g:%g", 2e-315, 1e308);
+    Tests.Expect("0x1.fedcbap+98", "%a", 0x1.fedcbap+98);
+    Tests.Expect("0x1.999999999999a0p-4", "%.14a", 0.1);
+    Tests.Expect("0x1.0p-1022", "%.1a", 0x1.ffp-1023);
+    char Buffer[100];
+    int Length = stbsp_snprintf(Buffer, 100, " %s     %d", "b", 123);
+    Tests.Require(Length == 10 && std::strcmp(Buffer, " b     123") == 0, "snprintf basic");
+    Length = stbsp_snprintf(Buffer, 100, "%f", 0x1p75);
+    Tests.Require(Length == 30 && std::strncmp(Buffer, "37778931862957161709568.000000", 17) == 0, "2^75");
+    Length = stbsp_snprintf(Buffer, 10, "number %f", 123.456789);
+    Tests.Require(Length == 17 && std::strcmp(Buffer, "number 12") == 0, "snprintf partial number");
+    Tests.Expect("1,200,000", "%'d", 1200000);
+    Tests.Expect("-100,006,789", "%'d", -100006789);
+    Tests.Expect("9,888,777,666", "%'lld", 9888777666LL);
+    Tests.Expect("200,000,000.000000", "%'18f", 2e8);
+    Tests.Expect("100,056,789", "%'.0f", 100056789.0);
+    Tests.Expect("100,056,789.0", "%'.1f", 100056789.0);
+    Tests.Expect("000,001,200,000", "%'015d", 1200000);
+    Tests.Expect("null", "%s", static_cast<char *>(nullptr));
+    Tests.Expect("123,4abc:", "%'x:", 0x1234abcu);
+    Tests.Expect("100000000", "%b", 256u);
+    Tests.Expect("0b10 0B11", "%#b %#B", 2u, 3u);
+    Tests.Expect("2 3 4", "%I64d %I32d %Id", 2LL, 3, static_cast<intptr_t>(4));
+    Tests.Expect("1k 2.54 M", "%$_d %$.2d", 1000, 2536000);
+    Tests.Expect("2.42 Mi 2.4 M", "%$$.2d %$$$d", 2536000, 2536000);
+}
+
+// References are to https://github.com/nothings/stb_sprintf/issues/ .
+void TestIssueCases(TestCases &Tests)
+{
+    const double Infinity = std::numeric_limits<double>::infinity();
+    const double Nan = CopyBits<double>(0x7ff8000000000000ULL);
+    if (Tests.WantsIssue(4))
+    {
+        char Text[] = "ok";
+        const int Length = stbsp_snprintf(Text + 2, 0, "7 chars");
+        Tests.Require(Length == 7 && std::memcmp(Text, "ok", 3) == 0, "#4 zero-length append");
+    }
+    if (Tests.WantsIssue(10))
+    {
+        Tests.Expect("001", "%#.3o", 1u);
+        Tests.Expect("0", "%#.0o", 0u);
+    }
+    if (Tests.WantsIssue(14))
+    {
+        Tests.Expect("0x1.0091177587f83p-1022", "%a", 2.23e-308);
+        Tests.Expect("0x0.0000000000001p-1022", "%a", 0x1p-1074);
+    }
+    if (Tests.WantsIssue(15))
+    {
+        Tests.Expect("+0001", "%0+5d", 1);
+        Tests.Expect("0x0000ff", "%0#8x", 255u);
+        Tests.Expect("1    :2", "%0-5d:%d", 1, 2);
+    }
+    if (Tests.WantsIssue(16))
+    {
+        Tests.Expect("+1", "%+ d", 1);
+        Tests.Expect("+1.000000", "% +f", 1.0);
+    }
+    if (Tests.WantsIssue(17) || Tests.WantsIssue(20))
+    {
+        Tests.Expect("1         ", "%+-10u", 1u);
+        Tests.Expect("0000000001", "% 010u", 1u);
+    }
+    if (Tests.WantsIssue(18))
+    {
+        Tests.Expect(std::string(512, '0') + "1", "%0.513x", 1u);
+        Tests.Expect(std::string(599, '0') + "1", "%.600b", 1u);
+        Tests.Compare("%.600d", 1);
+        Tests.Compare("%.600o", 9u);
+        Tests.Expect("  01", "%04.2d", 1);
+        Tests.Expect("+", "%+.0d", 0);
+    }
+    if (Tests.WantsIssue(19))
+    {
+        Tests.Expect("1.23400", "%#g", 1.234);
+        Tests.Expect("1.00000e-09", "%#g", 1e-9);
+        Tests.Known("#19", "1.", "1", "%#.0f", 1.0);
+        Tests.Known("#19", "1.e+00", "1e+00", "%#.0e", 1.0);
+        Tests.Known("#19", "0x1.p+0", "0x1p+0", "%#.0a", 1.0);
+        Tests.Expect("nan", "%.1g", Nan);
+        Tests.Expect("inf", "%.2g", Infinity);
+    }
+    if (Tests.WantsIssue(7) || Tests.WantsIssue(21) || Tests.WantsIssue(37))
+    {
+        using SignedSize = std::make_signed<size_t>::type;
+        Tests.Expect("4294967313 2 -3", "%ji %zi %ti", intmax_t(4294967313LL), SignedSize(2), ptrdiff_t(-3));
+        Tests.Compare("%zu %td", size_t(1234), ptrdiff_t(-56));
+    }
+    if (Tests.WantsIssue(23) || Tests.WantsIssue(39))
+    {
+        Tests.Compare("%.*s", -10, "not truncated");
+        Tests.Compare("%.*d", -10, 123);
+        Tests.Compare("%.*f %.*e %.*g", -2, 5.0, -9, 5.0, -17, 5.0);
+        Tests.Expect("0x1.000000p+0", "%.*a", -3, 1.0);
+        Tests.Expect("10.0 k", "%$.*i", -1, 10000);
+    }
+    if (Tests.WantsIssue(24))
+    {
+        Tests.Expect("abc   ", "%*s", -6, "abc");
+        Tests.Expect("5    ", "%*i", -5, 5);
+    }
+    if (Tests.WantsIssue(25))
+    {
+        Tests.Expect(",000,001", "%'08i", 1);
+    }
+    if (Tests.WantsIssue(26))
+    {
+        Tests.Expect("-0X1.AB0P-5", "%.3A", -0x1.abp-5);
+    }
+    if (Tests.WantsIssue(27))
+    {
+        Tests.Expect("inf:3", "%a:%d", Infinity, 3);
+        Tests.Expect("NAN", "%A", Nan);
+    }
+    if (Tests.WantsIssue(28))
+    {
+        Tests.Expect("   inf", "%06f", Infinity);
+    }
+    if (Tests.WantsIssue(29))
+    {
+        Tests.Expect("inf INF nan", "%g %G %f", Infinity, Infinity, Nan);
+        Tests.Expect("1.000000", "%F", 1.0);
+    }
+    if (Tests.WantsIssue(32))
+    {
+        Tests.Known("#32", "23", "123", "%hhx", 0x123);
+        Tests.Known("#32", "1", "257", "%hhu", 257);
+    }
+    if (Tests.WantsIssue(46))
+    {
+        Tests.Expect("abc", "abc%\0more");
+        Tests.Expect("abc", "abc%05");
+        Tests.Expect("abc", "abc%ll");
+    }
+}
+
+// The decimal converter promises round trips, not digit-for-digit equality
+// to arbitrarily high precision. Compare the parsed results in the input type.
+using Counter = unsigned long long;
+struct Statistics
+{
+    Counter Count = 0;
+    Counter Different = 0;
+    Counter StbCloser = 0;
+    Counter LibcCloser = 0;
+    Counter MaxGap = 0;
+    Counter Invalid = 0;
+    std::string Example;
+
+    void Merge(const Statistics &Other)
+    {
+        Count += Other.Count;
+        Different += Other.Different;
+        StbCloser += Other.StbCloser;
+        LibcCloser += Other.LibcCloser;
+        Invalid += Other.Invalid;
+        MaxGap = std::max(MaxGap, Other.MaxGap);
+        if (Example.empty())
+        {
+            Example = Other.Example;
+        }
+    }
+};
+
+template <class Real>
+bool TryParse(const char *Text, Real &OutValue)
+{
+    char *End;
+    OutValue = static_cast<Real>(std::strtod(Text, &End));
+    if (End == Text)
+    {
+        return false;
+    }
+    while (*End == ' ')
+    {
+        ++End;
+    }
+    return *End == '\0' && !std::isnan(OutValue);
+}
+
+template <class Real, class... Fields>
+void CheckNumber(Statistics &Stats, Real Value, const char *Format, Fields... Options)
+{
+    char Reference[1024];
+    char Actual[1024];
+    const int A = std::snprintf(Reference, sizeof(Reference), Format, Options..., static_cast<double>(Value));
+    const int B = stbsp_sprintf(Actual, Format, Options..., static_cast<double>(Value));
+    ++Stats.Count;
+    if (A < 0 || A >= static_cast<int>(sizeof(Reference)) || B < 0 || B >= static_cast<int>(sizeof(Actual)) ||
+        Actual[B] != '\0' || std::strlen(Actual) != static_cast<size_t>(B))
+    {
+        ++Stats.Invalid;
+        if (Stats.Example.empty())
+        {
+            Stats.Example = std::string(Format) + ": invalid length or terminator";
+        }
+        return;
+    }
+    if (A == B && std::memcmp(Actual, Reference, B) == 0)
+    {
+        return;
+    }
+    Real LibcValue;
+    Real StbValue;
+    if (!TryParse(Reference, LibcValue) || !TryParse(Actual, StbValue) ||
+        std::signbit(LibcValue) != std::signbit(StbValue))
+    {
+        ++Stats.Invalid;
+    }
+    else
+    {
+        using Bits = typename std::conditional<sizeof(Real) == 4, uint32_t, uint64_t>::type;
+        const Counter Left = CopyBits<Bits>(LibcValue);
+        const Counter Right = CopyBits<Bits>(StbValue);
+        if (Left == Right)
+        {
+            return;
+        }
+        ++Stats.Different;
+        Stats.MaxGap = std::max(Stats.MaxGap, Left > Right ? Left - Right : Right - Left);
+        const double First = std::fabs(static_cast<double>(LibcValue) - Value);
+        const double Second = std::fabs(static_cast<double>(StbValue) - Value);
+        if (First == Second)
+        {
+            return;
+        }
+        if (Second < First)
+        {
+            ++Stats.StbCloser;
+            return;
+        }
+        ++Stats.LibcCloser;
+    }
+    if (Stats.Example.empty())
+    {
+        char Description[2304];
+        std::snprintf(Description, sizeof(Description), "%.17g [%s]: libc '%s', stb '%s'",
+                      static_cast<double>(Value), Format, Reference, Actual);
+        Stats.Example = Description;
+    }
+}
+
+constexpr uint64_t Mantissas[] =
+{
+    0, (1ULL << 52) - 1, 1ULL << 51, 1ULL << 25, (1ULL << 24) - 1, 2, 1
+};
+
+void CheckFloatExponent(Statistics &Stats, int Exponent, bool bFull)
+{
+    const uint32_t Step = bFull ? 29 : 0x1fffff;
+    for (uint32_t Sign = 0; Sign < 2; ++Sign)
+    {
+        const uint32_t Head = (Sign << 31) | (static_cast<uint32_t>(Exponent) << 23);
+        for (uint32_t Mantissa = 0; Mantissa < (1u << 23); Mantissa += Step)
+        {
+            const float Value = CopyBits<float>(Head | Mantissa);
+            CheckNumber(Stats, Value, "%.50f");
+            CheckNumber(Stats, Value, "%1.8e");
+            CheckNumber(Stats, Value, "%1.8g");
+            if (std::fabs(Value) < 10000000.0f)
+            {
+                CheckNumber(Stats, Value, "%1.8f");
+            }
+        }
+    }
+}
+
+void CheckDoubleFormats(Statistics &Stats, double Value, bool bPattern)
+{
+    for (const char *Format : { "%.18g", "%.340f", "%.330f", "%.32f", "%64.32f", "%064.32f", "%-064.32f",
+                                "% 064.32f", "%+064.32f", "%8.32f", "%+8.32f", "%.32e", "%64.32e", "%064.32e",
+                                "%-064.32e", "% 064.32e", "%+064.32e", "%8.32e", "%+8.32e" })
+    {
+        CheckNumber(Stats, Value, Format);
+    }
+    CheckNumber(Stats, Value, bPattern ? "%.17e" : "%.330e");
+    if (bPattern)
+    {
+        for (const char *Format : { "%64.32g", "%064.32g", "%-064.32g", "% 064.32g", "%+064.32g", "%68.32g", "%+68.32g" })
+        {
+            CheckNumber(Stats, Value, Format);
+        }
+    }
+}
+
+void CheckDoubleExponent(Statistics &Stats, int Exponent, bool bFull)
+{
+    for (uint64_t Sign = 0; Sign < 2; ++Sign)
+    {
+        const uint64_t Head = (Sign << 63) | (static_cast<uint64_t>(Exponent) << 52);
+        for (uint64_t Bits : Mantissas)
+        {
+            CheckDoubleFormats(Stats, CopyBits<double>(Head | Bits), false);
+        }
+        for (uint64_t Pattern = 0; Pattern < 2048; Pattern += bFull ? 1 : 1023)
+        {
+            const uint64_t Bits = Head | (Pattern << 41) | (Pattern << 30) | (Pattern << 19) | (Pattern << 8);
+            CheckDoubleFormats(Stats, CopyBits<double>(Bits), true);
+            CheckDoubleFormats(Stats, CopyBits<double>(Bits | 255), true);
+        }
+    }
+}
+
+void CheckHexExponent(Statistics &Stats, int Exponent, bool)
+{
+    for (uint64_t Sign = 0; Sign < 2; ++Sign)
+    {
+        const uint64_t Head = (Sign << 63) | (static_cast<uint64_t>(Exponent) << 52);
+        for (uint64_t Bits : Mantissas)
+        {
+            const double Value = CopyBits<double>(Head | Bits);
+            for (const char *Format : { "%.32a", "%64.32a", "%064.32a", "%-064.32a", "% 064.32a", "%+064.32a",
+                                        "%8.32a", "%+8.32a" })
+            {
+                CheckNumber(Stats, Value, Format);
+            }
+            for (int Precision = 0; Precision <= 20; ++Precision)
+            {
+                CheckNumber(Stats, Value, "%.*a", Precision);
+            }
+        }
+    }
+}
+
+void CheckPower(Statistics &Stats, int Power, bool bFull)
+{
+    // The end jobs cover zero, the least subnormal, and the upper end of binary64.
+    double Edge = 0.0;
+    if (Power == -324)
+    {
+        Edge = std::numeric_limits<double>::denorm_min();
+    }
+    else if (Power == 309)
+    {
+        Edge = 1.79769e308;
+    }
+    else if (Power > -324)
+    {
+        char Text[32];
+        std::snprintf(Text, sizeof(Text), "1e%d", Power);
+        Edge = std::strtod(Text, nullptr);
+    }
+    const uint64_t Center = CopyBits<uint64_t>(Edge);
+    const uint64_t Radius = bFull ? 100000 : 1;
+    const uint64_t First = Center > Radius ? Center - Radius : 0;
+    const uint64_t Count = bFull ? Radius * 2 : 3;
+    for (uint64_t Index = 0; Index < Count; ++Index)
+    {
+        CheckNumber(Stats, CopyBits<double>(First + Index), "%.18g");
+    }
+}
+
+struct Sweep
+{
+    const char *Name;
+    int First;
+    int Last;
+    int Unit;
+    void (*Check)(Statistics &, int, bool);
+};
+
+constexpr Sweep Sweeps[] =
+{
+    { "float", 1, 254, 127, CheckFloatExponent },
+    { "double", 0, 2046, 1023, CheckDoubleExponent },
+    { "hex", 0, 2046, 1023, CheckHexExponent },
+    { "powers", -325, 309, 0, CheckPower }
+};
+
+enum class Coverage
+{
+    Smoke,
+    Vectors,
+    Sample,
+    Full
+};
+
+Statistics RunSweep(const Sweep &Work, Coverage Mode, unsigned Jobs)
+{
+    const bool bFull = Mode == Coverage::Full;
+    std::vector<int> Indices;
+    for (int Index = Work.First; Index <= Work.Last; ++Index)
+    {
+        const bool bSample = Work.Last < 1000 || Index % 128 == 0 || Index == Work.First + 1 || Index == Work.Last;
+        if (bFull || Index == Work.Unit || (Mode == Coverage::Sample && bSample))
+        {
+            Indices.push_back(Index);
+        }
+    }
+    std::atomic<size_t> Next{0};
+    std::mutex Lock;
+    Statistics Results;
+    size_t Completed = 0;
+    const auto Worker = [&]()
+    {
+        for (;;)
+        {
+            const size_t Job = Next.fetch_add(1);
+            if (Job >= Indices.size())
+            {
+                return;
+            }
+            Statistics Local;
+            Work.Check(Local, Indices[Job], bFull);
+            const std::lock_guard<std::mutex> GuardLock(Lock);
+            ++Completed;
+            Results.Merge(Local);
+            if (bFull)
+            {
+                std::printf("  %s %zu/%zu: exponent %d, %llu samples, %llu errors\n", Work.Name, Completed,
+                            Indices.size(), Indices[Job], Local.Count, Local.Invalid + Local.LibcCloser);
+            }
+        }
+    };
+    std::vector<std::thread> Threads;
+    if (bFull)
+    {
+        for (unsigned Index = 1; Index < Jobs; ++Index)
+        {
+            Threads.emplace_back(Worker);
+        }
+    }
+    Worker();
+    for (std::thread &Thread : Threads)
+    {
+        Thread.join();
+    }
+    std::printf("%-9s %llu comparisons: %llu different, %llu stb closer, %llu libc closer, max %llu ULP, %llu invalid\n",
+                Work.Name, Results.Count, Results.Different, Results.StbCloser, Results.LibcCloser, Results.MaxGap, Results.Invalid);
+    if (!Results.Example.empty())
+    {
+        std::printf("  First failure: %s\n", Results.Example.c_str());
+    }
+    return Results;
+}
+
+void PrintUsage()
+{
+    std::puts("Usage: StbSprintfTest [--strict] [--smoke | --vectors | --issue N | --full [float|double|hex|powers]] [--jobs N]\n"
+              "  --issue   Run just the regressions for one GitHub issue.\n"
+              "  Default: formatting cases and sampled numeric comparisons.\n"
+              "  --strict  Show and fail on known differences as well as unexpected results.\n"
+              "  --smoke   Check the API and one exponent per numeric path.\n"
+              "  --vectors Only the fixed extension, upstream, and third-party examples.\n"
+              "  --full    Long sweeps; optional name selects just one sweep. Ctrl+C to stop.\n"
+              "  --jobs    Workers for full sweeps (1..64).");
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    TestCases Tests;
+    Coverage Mode = Coverage::Sample;
+    const Sweep *Selected = nullptr;
+    unsigned Jobs = std::min(32u, std::max(1u, std::thread::hardware_concurrency()));
+    for (int Index = 1; Index < argc; ++Index)
+    {
+        const std::string Arg(argv[Index]);
+        if (Arg == "--strict")
+        {
+            Tests.bStrict = true;
+        }
+        else if (Arg == "--smoke" && Mode == Coverage::Sample)
+        {
+            Mode = Coverage::Smoke;
+        }
+        else if (Arg == "--vectors" && Mode == Coverage::Sample)
+        {
+            Mode = Coverage::Vectors;
+        }
+        else if (Arg == "--issue" && Mode == Coverage::Sample && Index + 1 < argc)
+        {
+            ++Index;
+            char *End;
+            const long Number = std::strtol(argv[Index], &End, 10);
+            if (*End || Number < 1 || Number > std::numeric_limits<int>::max())
+            {
+                PrintUsage();
+                return 2;
+            }
+            Tests.SelectedIssue = static_cast<int>(Number);
+            Mode = Coverage::Vectors;
+        }
+        else if (Arg == "--full" && Mode == Coverage::Sample)
+        {
+            Mode = Coverage::Full;
+            if (Index + 1 < argc && argv[Index + 1][0] != '-')
+            {
+                ++Index;
+                for (const Sweep &Work : Sweeps)
+                {
+                    if (std::strcmp(Work.Name, argv[Index]) == 0)
+                    {
+                        Selected = &Work;
+                    }
+                }
+                if (!Selected)
+                {
+                    PrintUsage();
+                    return 2;
+                }
+            }
+        }
+        else if (Arg == "--jobs" && Index + 1 < argc)
+        {
+            ++Index;
+            char *End;
+            const long Value = std::strtol(argv[Index], &End, 10);
+            if (*End || Value < 1 || Value > 64)
+            {
+                PrintUsage();
+                return 2;
+            }
+            Jobs = static_cast<unsigned>(Value);
+        }
+        else
+        {
+            PrintUsage();
+            return Arg == "--help" ? 0 : 2;
+        }
+    }
+
+    std::printf("stb_sprintf: %zu-bit, callback buffer %d\n", sizeof(void *) * 8, STB_SPRINTF_MIN);
+    if (Mode != Coverage::Vectors)
+    {
+        Tests.Run("API and buffers", TestBuffers);
+    }
+    if (Mode == Coverage::Sample || Mode == Coverage::Full)
+    {
+        Tests.Run("strings", TestStrings);
+        Tests.Run("integer and pointer", TestIntegers);
+        Tests.Run("rounding", TestRounding);
+    }
+    if (Tests.SelectedIssue)
+    {
+        Tests.Run("stb_sprintf issue", TestIssueCases);
+        if (!Tests.Count)
+        {
+            std::printf("No cases for issue #%d\n", Tests.SelectedIssue);
+            return 2;
+        }
+    }
+    else if (Mode != Coverage::Smoke)
+    {
+        Tests.Run("stb extensions", TestExtensions);
+        Tests.Run("nothings/stb", TestStbExamples);
+        Tests.Run("stb_sprintf issues", TestIssueCases);
+        Tests.Run("libc-test", TestLibcCases);
+        Tests.Run("mpaland/printf", TestPalandCases);
+    }
+    std::printf("Formatting: %d checks, %d unexpected, %d known differences%s\n", Tests.Count, Tests.Failed,
+                Tests.Differences, Tests.Differences && !Tests.bStrict ? " (use --strict to list and fail)" : "");
+    const int FormattingErrors = Tests.Failed + (Tests.bStrict ? Tests.Differences : 0);
+    if (Mode == Coverage::Vectors)
+    {
+        return FormattingErrors ? 1 : 0;
+    }
+
+    Statistics Numbers;
+    CheckNumber(Numbers, 0.3, "%.40f");
+    if (!Numbers.Example.empty())
+    {
+        std::printf("  Decimal round trip: %s\n", Numbers.Example.c_str());
+    }
+    for (const Sweep &Work : Sweeps)
+    {
+        if (!Selected || &Work == Selected)
+        {
+            Numbers.Merge(RunSweep(Work, Mode, Jobs));
+        }
+    }
+    const Counter Errors = Numbers.LibcCloser + Numbers.Invalid + FormattingErrors;
+    std::printf("%s: %llu numeric comparisons, %llu failures total\n", Errors ? "FAIL" : "PASS", Numbers.Count, Errors);
+    return Errors ? 1 : 0;
+}
