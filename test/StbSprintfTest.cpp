@@ -917,11 +917,37 @@ void TestIssueCases(TestCases &Tests)
     if (Tests.WantsIssue(33))
     {
         alignas(4) const char Format[] = "%s %d %d";
-        alignas(4) const char Literal[] = "0123456789abcdef01234567";
+        alignas(8) const char Literal[] = "0123456789abcdef01234567";
         Tests.Expect("123 1 2", Format, "123", 1, 2);
         Tests.Expect(Literal, Literal);
         Tests.Expect(Literal + 1, Literal + 1);
         Tests.Expect("abcd%efgh", "abcd%%efgh");
+
+        alignas(8) char Pattern[40];
+        for (int End = 8; End < 24; ++End)
+        {
+            std::memset(Pattern, 'a', sizeof(Pattern));
+            std::memcpy(Pattern + End, "%s%%end", sizeof("%s%%end"));
+            for (int Start = 0; Start < 8; ++Start)
+            {
+                Tests.Expect(std::string(End - Start, 'a') + "42%end", Pattern + Start, "42");
+            }
+            Pattern[End] = '\0';
+            Tests.Expect(std::string(End, 'a'), Pattern);
+        }
+#ifndef STB_SPRINTF_NOUNALIGNED
+        // The literal is word-aligned and the callback has exactly four bytes left.
+        alignas(8) const char Boundary[] = "xxxxxx%sABCDEFGH";
+        const std::string Prefix(STB_SPRINTF_MIN - 4, 'x');
+#if defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__
+        constexpr bool bByteScan = true;
+#elif defined(__has_feature)
+        constexpr bool bByteScan = __has_feature(address_sanitizer);
+#else
+        constexpr bool bByteScan = false;
+#endif
+        Tests.ExpectFirstChunk(Prefix + (bByteScan ? "ABC" : "ABCD"), Boundary + 6, Prefix.c_str());
+#endif
     }
     if (Tests.WantsIssue(34))
     {

@@ -354,6 +354,17 @@ static void stbsp__write_digit_pair(char *Out, stbsp__uint32 pair)
 }
 
 #ifndef STBSP__BYTE_SCAN
+static int stbsp__is_literal_aligned(char const *src, char const *dest, stbsp__uint32 width)
+{
+   stbsp__uintptr address = (stbsp__uintptr)src;
+#ifdef STB_SPRINTF_NOUNALIGNED
+   address |= (stbsp__uintptr)dest;
+#else
+   STBSP__NOTUSED(dest);
+#endif
+   return (address & (width - 1)) == 0;
+}
+
 static stbsp__uint32 stbsp__read32(char const *src)
 {
    stbsp__uint32 value;
@@ -599,9 +610,58 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                cl = lg;                                 \
          }
 
-#ifdef STBSP__BYTE_SCAN
-      while (f[0] != '%')
+      for (;;)
       {
+#ifndef STBSP__BYTE_SCAN
+         if (f[0] && f[0] != '%' && stbsp__is_literal_aligned(f, bf, 4))
+         {
+            int available = callback ? STB_SPRINTF_MIN - (int)(bf - buf) : INT_MAX;
+            while (available >= 4)
+            {
+               stbsp__uint32 word, zeros, percents;
+#if STBSP__WORD_BYTES == 8
+               if (stbsp__is_literal_aligned(f, bf, 8))
+               {
+                  while (available >= 8)
+                  {
+                     stbsp__uint64 const pair = stbsp__read64(f);
+                     // XOR with '%' leaves every byte's high bit intact, so both tests share one mask.
+                     stbsp__uint64 const zero = pair - 0x0101010101010101ULL;
+                     stbsp__uint64 const percent = (pair ^ 0x2525252525252525ULL) - 0x0101010101010101ULL;
+                     if ((zero | percent) & ~pair & 0x8080808080808080ULL)
+                     {
+                        break;
+                     }
+                     stbsp__write64(bf, pair);
+                     bf += 8;
+                     f += 8;
+                     available -= 8;
+                  }
+                  if (available < 4)
+                  {
+                     break;
+                  }
+               }
+#endif
+               // A four-byte literal can fill a callback chunk exactly; byte copies flush one early.
+               word = stbsp__read32(f);
+               zeros = word - 0x01010101u;
+               percents = (word ^ 0x25252525u) - 0x01010101u;
+               if ((zeros | percents) & ~word & 0x80808080u)
+               {
+                  break;
+               }
+               stbsp__write32(bf, word);
+               bf += 4;
+               f += 4;
+               available -= 4;
+            }
+         }
+#endif
+         if (f[0] == '%')
+         {
+            break;
+         }
          if (f[0] == 0)
          {
             goto endfmt;
@@ -610,47 +670,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          *bf++ = f[0];
          ++f;
       }
-#else
-      // fast copy everything up to the next % (or end of string)
-      for (;;) {
-         while (((stbsp__uintptr)f) & 3) {
-         schk1:
-            if (f[0] == '%')
-               goto scandd;
-         schk2:
-            if (f[0] == 0)
-               goto endfmt;
-            stbsp__chk_cb_buf(1);
-            *bf++ = f[0];
-            ++f;
-         }
-         for (;;) {
-            // Check if the next 4 bytes contain %(0x25) or end of string.
-            // Using the 'hasless' trick:
-            // https://graphics.stanford.edu/~seander/bithacks.html#HasLessInWord
-            stbsp__uint32 v, c;
-            v = stbsp__read32(f);
-            c = (~v) & 0x80808080;
-            if (((v ^ 0x25252525) - 0x01010101) & c)
-               goto schk1;
-            if ((v - 0x01010101) & c)
-               goto schk2;
-            if (callback)
-               if ((STB_SPRINTF_MIN - (int)(bf - buf)) < 4)
-                  goto schk1;
-#ifdef STB_SPRINTF_NOUNALIGNED
-            if ((stbsp__uintptr)bf & 3)
-            {
-               goto schk1;
-            }
-#endif
-            stbsp__write32(bf, v);
-            bf += 4;
-            f += 4;
-         }
-      }
-   scandd:
-#endif
       ++f;
 
       // ok, we have a percent, read the modifiers first
