@@ -166,12 +166,12 @@ void TestPalandCases(Suite &Tests)
     Tests.Expect("00000000000000000777", "%#020o", 511u);
     Tests.Expect("0x00000000001234abcd", "%#020x", 305441741u);
     Tests.Expect("0X0000000000EDCB5433", "%#020X", 3989525555u);
-    Tests.Known("#32", "0", "256", "%hhd", 256);
-    Tests.Known("#32", "-1", "255", "%hhd", 255);
-    Tests.Known("#32", "127", "-129", "%hhd", -129);
-    Tests.Known("#32", "0", "65536", "%hu", 65536);
-    Tests.Known("#32", "-1", "65535", "%hd", 65535);
-    Tests.Known("#32", "2345", "12345", "%hx", 0x12345);
+    Tests.Expect("0", "%hhd", 256);
+    Tests.Expect("-1", "%hhd", 255);
+    Tests.Expect("127", "%hhd", -129);
+    Tests.Expect("0", "%hu", 65536);
+    Tests.Expect("-1", "%hd", 65535);
+    Tests.Expect("2345", "%hx", 0x12345);
     Tests.Compare("%+040d", 5);
     Tests.Compare("%#040x", 255u);
     Tests.Compare("%-50.40d", 5);

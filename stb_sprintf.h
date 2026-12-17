@@ -297,6 +297,16 @@ STBSP__PUBLICDEF void STB_SPRINTF_DECORATE(set_separators)(char pcomma, char ppe
 #define STBSP__METRIC_1024 2048
 #define STBSP__METRIC_JEDEC 4096
 
+// Both char and short arrive through the default argument promotions as int.
+static int stbsp__narrow_int(int value, char const *length, int bSigned)
+{
+   if (length[1] == 'h')
+   {
+      return bSigned ? (signed char)value : (unsigned char)value;
+   }
+   return bSigned ? (short)value : (unsigned short)value;
+}
+
 static void stbsp__lead_sign(stbsp__uint32 fl, char *sign)
 {
    sign[0] = 0;
@@ -539,7 +549,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          fl |= STBSP__HALFWIDTH;
          ++f;
          if (f[0] == 'h')
-            ++f;  // QUARTERWIDTH
+         {
+            ++f;
+         }
          break;
       // are we 64-bit (unix style)
       case 'l':
@@ -1089,6 +1101,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          {
             n64 = va_arg(va, stbsp__uint64);
          }
+         else if (fl & STBSP__HALFWIDTH)
+         {
+            n64 = (stbsp__uint32)stbsp__narrow_int(va_arg(va, int), length, 0);
+         }
          else
          {
             n64 = va_arg(va, stbsp__uint32);
@@ -1146,6 +1162,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             }
          } else {
             stbsp__int32 i = va_arg(va, stbsp__int32);
+            if (fl & STBSP__HALFWIDTH)
+            {
+               i = stbsp__narrow_int(i, length, f[0] != 'u');
+            }
             n64 = (stbsp__uint32)i;
             if ((f[0] != 'u') && (i < 0)) {
                n64 = (stbsp__uint32)-i;
@@ -1443,6 +1463,7 @@ done:
 #undef STBSP__LEADING_0X
 #undef STBSP__LEADINGZERO
 #undef STBSP__INTMAX
+#undef STBSP__HALFWIDTH
 #undef STBSP__TRIPLET_COMMA
 #undef STBSP__NEGATIVE
 #undef STBSP__METRIC_SUFFIX

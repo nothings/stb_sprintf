@@ -752,8 +752,14 @@ void TestIssueCases(TestCases &Tests)
     }
     if (Tests.WantsIssue(32))
     {
-        Tests.Known("#32", "23", "123", "%hhx", 0x123);
-        Tests.Known("#32", "1", "257", "%hhu", 257);
+        Tests.Expect("23", "%hhx", 0x123);
+        Tests.Expect("1", "%hhu", 257);
+        Tests.Expect("-128 127 255", "%hhd %hhi %hhu", 128, -129, -1);
+        Tests.Expect("-32768 32767 65535", "%hd %hi %hu", 32768, -32769, -1);
+        Tests.Expect("0x23 0X2345 777", "%#hhx %#hX %ho", 0x123, 0x12345, 0x101ff);
+        Tests.Expect("0b101 0B11", "%#hhb %#hB", 0x105, 0x10003);
+        Tests.Expect("-001::42", "%04hhd:%.0hu:%d", 255, 65536, 42);
+        Tests.Expect("a", "%c", 0x161);
     }
     if (Tests.WantsIssue(34))
     {
