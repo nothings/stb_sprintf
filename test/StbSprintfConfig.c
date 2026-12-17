@@ -47,17 +47,18 @@ static int check_string_copies(void)
     return 0;
 }
 
+// Keep a nonempty macro argument even when MSVC expands a qualifier to nothing.
 #define STB_TEST_STRING_LITERAL(x) #x
-#define STB_TEST_STRING(x) STB_TEST_STRING_LITERAL(x)
+#define STB_TEST_STRING(x) STB_TEST_STRING_LITERAL((x))
 
 static int check_restricted_buffers(void)
 {
     char Storage[64] = "%s:%s";
     char *Out = Storage + 16;
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
-    const char *Qualifier = "restrict";
+    const char *Qualifier = "(restrict)";
 #else
-    const char *Qualifier = "";
+    const char *Qualifier = "()";
 #endif
     if (strcmp(STB_TEST_STRING(STBSP__RESTRICT), Qualifier) != 0)
     {
@@ -77,7 +78,7 @@ static int check_restricted_buffers(void)
 static int check_grouped_formats(void)
 {
     char Text[32];
-    if (sizeof(STB_TEST_STRING(STBSP__ATTRIBUTE_FORMAT(2, 3))) != 1)
+    if (sizeof(STB_TEST_STRING(STBSP__ATTRIBUTE_FORMAT(2, 3))) != sizeof("()"))
     {
         fputs("STB_SPRINTF_NO_FORMAT_CHECK must omit the printf attribute\n", stderr);
         return 1;
