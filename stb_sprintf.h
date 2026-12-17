@@ -1329,6 +1329,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             }
          break;
 
+      case 0:
+         goto endfmt;
       default: // unknown, just copy code
          s = num + STBSP__NUMSZ - 1;
          *s = f[0];
