@@ -1777,8 +1777,7 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
          stbsp__uint64 r;
          // add 0.5 at the right position and round
          e = dg - frac_digits;
-         if ((stbsp__uint32)e >= 24)
-            goto noround;
+         // 1 <= e <= dg <= 19: a 20-digit value skips rounding.
          r = stbsp__powten[e];
          bits = bits + (r / 2);
          if ((stbsp__uint64)bits >= stbsp__powten[dg])
