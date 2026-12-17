@@ -1144,6 +1144,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             *--s = '0';
             l = 1;
          }
+         fl &= ~(pr >= 0 ? STBSP__LEADINGZERO : 0);
+         l = (pr == 0 && l == 1 && s[0] == '0') ? 0 : l;
          cs = l + (3 << 24);
          if (pr < 0)
             pr = 0;
