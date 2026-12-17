@@ -907,7 +907,21 @@ void TestIssueCases(TestCases &Tests)
         Tests.Require(Print(nullptr, 0, "%50d", 1) == 50, "zero count with null destination");
         Text[0] = Guard;
         Tests.Require(Print(Text, 0, "x") == 1 && Text[0] == Guard, "zero count with destination");
+
+        char Direct[2 * STB_SPRINTF_MIN] = {};
+        stbsp__context Context = {};
+        Context.buf = Direct;
+        Context.remaining = sizeof(Direct) - 1;
+        char *const Last = stbsp__clamp_callback(Direct, &Context, STB_SPRINTF_MIN);
+        Tests.Require(Last == Direct + STB_SPRINTF_MIN, "snprintf writes the last full chunk directly");
+        char *const Next = stbsp__clamp_callback(Last, &Context, STB_SPRINTF_MIN);
+        Tests.Require(Next == Context.tmp && Context.buf == Direct + sizeof(Direct) - 1 && Context.remaining == 0,
+                      "snprintf stops advancing at the terminator");
+
         Tests.Expect("", "");
+        const std::string Prefix(STB_SPRINTF_MIN - 3, 'x');
+        Tests.Expect(Prefix + "ab", "%sab", Prefix.c_str());
+        Tests.Expect(Prefix + "abc", "%sabc", Prefix.c_str());
         const std::string Message(std::min(2 * STB_SPRINTF_MIN, 1024), 'x');
         Tests.Expect(Message, "%s", Message.c_str());
     }

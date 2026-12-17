@@ -1558,24 +1558,38 @@ typedef struct stbsp__context
    char tmp[STB_SPRINTF_MIN];
 } stbsp__context;
 
+static char *stbsp__clamp_buffer(stbsp__context *c)
+{
+   // A chunk can borrow the NUL slot, but a count-only call has no storage.
+   size_t const required = STB_SPRINTF_MIN > 1 ? STB_SPRINTF_MIN - 1 : 1;
+   return c->remaining >= required ? c->buf : c->tmp;
+}
+
 static char *stbsp__clamp_callback(const char *buf, void *user, int len)
 {
    stbsp__context *c = (stbsp__context *)user;
    size_t const copied = (size_t)len < c->remaining ? (size_t)len : c->remaining;
    if (copied)
    {
-      if (buf != c->buf)
+      char *const dest = c->buf;
+      if (buf != dest)
       {
-         size_t i;
-         for (i = 0; i < copied; ++i)
+         size_t i = 0;
+#ifndef STB_SPRINTF_NOUNALIGNED
+         for (; i + 4 <= copied; i += 4)
          {
-            c->buf[i] = buf[i];
+            stbsp__write32(dest + i, stbsp__read32(buf + i));
+         }
+#endif
+         for (; i < copied; ++i)
+         {
+            dest[i] = buf[i];
          }
       }
-      c->buf += copied;
+      c->buf = dest + copied;
       c->remaining -= copied;
    }
-   return c->remaining >= STB_SPRINTF_MIN ? c->buf : c->tmp;
+   return stbsp__clamp_buffer(c);
 }
 
 STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsnprintf)(char * STBSP__RESTRICT buf, size_t count, char const * STBSP__RESTRICT fmt, va_list va)
@@ -1583,10 +1597,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsnprintf)(char * STBSP__RESTRICT buf,
    stbsp__context c;
    int result;
 
-   // Reserve the terminator. Only complete callback buffers can go directly to the caller.
    c.buf = buf;
    c.remaining = count ? count - 1 : 0;
-   result = STB_SPRINTF_DECORATE(vsprintfcb)(stbsp__clamp_callback, &c, c.remaining >= STB_SPRINTF_MIN ? buf : c.tmp, fmt, va);
+   result = STB_SPRINTF_DECORATE(vsprintfcb)(stbsp__clamp_callback, &c, stbsp__clamp_buffer(&c), fmt, va);
    if (count)
    {
       *c.buf = 0;
