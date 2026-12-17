@@ -2064,11 +2064,19 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
    for (;;) {
       stbsp__uint32 n;
       char *o = out - 8;
-      // do the conversion in chunks of U32s (avoid most 64-bit divides, worth it, constant denomiators be damned)
-      if (bits >= 100000000) {
+      // Every chunk below the leading one occupies eight digits. Pairs overwrite the zeros from the right.
+      if (bits >= 100000000)
+      {
          n = (stbsp__uint32)(bits % 100000000);
          bits /= 100000000;
-      } else {
+#if STBSP__WORD_BYTES == 8 && !defined(STB_SPRINTF_NOUNALIGNED)
+         stbsp__write64(o, 0x3030303030303030ULL);
+#else
+         stbsp__fill_chars(o, '0', 8);
+#endif
+      }
+      else
+      {
          n = (stbsp__uint32)bits;
          bits = 0;
       }
@@ -2085,10 +2093,8 @@ static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, c
          }
          break;
       }
-      while (out != o) {
-         *--out = '0';
-         ++e;
-      }
+      e += (stbsp__int32)(out - o);
+      out = o;
    }
 
    *decimal_pos = tens;
