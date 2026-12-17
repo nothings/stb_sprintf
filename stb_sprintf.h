@@ -314,29 +314,38 @@ static void stbsp__lead_sign(stbsp__uint32 fl, char *sign)
 #endif
 #endif
 
+// A fixed-size copy can use a word transfer without promising alignment.
+#if defined(__clang__) || defined(__GNUC__)
+#define stbsp__copy4(Out, Src) __builtin_memcpy((Out), (Src), 4)
+#elif defined(_MSC_VER)
+#include <string.h>
+#pragma intrinsic(memcpy)
+#define stbsp__copy4(Out, Src) memcpy((Out), (Src), 4)
+#else
+static void stbsp__copy4(char *Out, char const *src)
+{
+   Out[0] = src[0];
+   Out[1] = src[1];
+   Out[2] = src[2];
+   Out[3] = src[3];
+}
+#endif
+
 #if !defined(STBSP__BYTE_SCAN) || !defined(STB_SPRINTF_NOUNALIGNED)
-// Only the local word is naturally aligned. The compiler can combine these
-// byte accesses where the target supports unaligned transfers.
 static stbsp__uint32 stbsp__read32(char const *src)
 {
    stbsp__uint32 value;
-   char *bytes = (char *)&value;
-   bytes[0] = src[0];
-   bytes[1] = src[1];
-   bytes[2] = src[2];
-   bytes[3] = src[3];
+   stbsp__copy4((char *)&value, src);
    return value;
 }
 #endif
 
-static void stbsp__write32(char *out, stbsp__uint32 value)
+static void stbsp__write32(char *Out, stbsp__uint32 value)
 {
-   char const *bytes = (char const *)&value;
-   out[0] = bytes[0];
-   out[1] = bytes[1];
-   out[2] = bytes[2];
-   out[3] = bytes[3];
+   stbsp__copy4(Out, (char const *)&value);
 }
+
+#undef stbsp__copy4
 
 static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
 {

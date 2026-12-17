@@ -909,10 +909,12 @@ void TestIssueCases(TestCases &Tests)
     {
         alignas(4) const char Source[] = "xxxhello";
         alignas(4) const char Format[] = "xxx%s/%s";
+        alignas(4) const char Words[] = "0123456789abcdef";
         Tests.Expect("hello/world", Format + 3, Source + 3, "world");
         for (int Offset = 0; Offset < 4; ++Offset)
         {
             Tests.Compare("prefix:%s/%s:tail", Source + Offset, Source + 3 - Offset);
+            Tests.Compare("%sABCDEFGH%s", Words + Offset, Words + 3 - Offset);
         }
     }
     if (Tests.WantsIssue(42))
