@@ -2,7 +2,7 @@
 // originally by Jeff Roberts / RAD Game Tools, 2015/10/20
 // http://github.com/nothings/stb
 //
-// allowed types:  sc uidBboXx p AaGgEef n
+// allowed types:  sc uidBboXx p AaGgEeFf n
 // lengths      :  hh h ll j z t I64 I32 I
 //
 // Contributors:
@@ -628,6 +628,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       case 'g':              // float
       case 'E':              // float
       case 'e':              // float
+      case 'F':              // float
       case 'f':              // float
          va_arg(va, double); // eat it
          s = (char *)"No float";
@@ -803,6 +804,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          cs = 1 + (3 << 24); // how many tens
          goto flt_lead;
 
+      case 'F': // float
       case 'f': // float
          fv = va_arg(va, double);
       doafloat:
