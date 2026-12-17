@@ -715,6 +715,10 @@ void TestIssueCases(TestCases &Tests)
         Tests.Compare("%+030.2f|%-28.20f|%#.0f", 1e20, 0x1p-20, 1e18);
         Tests.Expect("0x1.fffffffffffffp+1023", "%.13a", Largest);
         Tests.Expect("1.25000e+00", "%.5e", 1.25);
+        Tests.Compare("%.0f|%.0f|%.0f|%.0f", 7654321.0, 87654321.0, 987654321.0, 1234567890123456.0);
+        Tests.Compare("%.7e|%.8e|%.9e|%.16e", 1.0078125, 1.00390625, 1.001953125, 1.0000152587890625);
+        Tests.Compare("%.7f|%.8f|%.9f|%.16f", 1.0078125, 1.00390625, 1.001953125, 1.0000152587890625);
+        Tests.Expect("12,345,678.00390625", "%'.8f", 12345678.00390625);
         stbsp_set_separators('_', ',');
         Tests.Expect("1_000_000,00 10_000_000,00 100_000_000,00", "%'.2f %'.2f %'.2f", 1e6, 1e7, 1e8);
         for (int Offset = 0; Offset < 4; ++Offset)

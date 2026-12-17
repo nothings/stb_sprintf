@@ -937,8 +937,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          // handle after decimal
          if ((l - 1) > (stbsp__uint32)pr)
             l = pr + 1;
-         for (n = 1; n < l; n++)
-            *s++ = sn[n];
+         if (l > 1)
+         {
+            s = stbsp__copy_bytes(s, sn + 1, l - 1);
+         }
          // trailing zeros
          tz = pr - (l - 1);
          pr = 0;
@@ -1005,13 +1007,22 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          // Count their output width, including grouping, without storing them.
          if (dp > 0)
          {
-            for (n = 0; n < l && n < (stbsp__uint32)dp; ++n)
+            n = l < (stbsp__uint32)dp ? l : (stbsp__uint32)dp;
+            if (fl & STBSP__TRIPLET_COMMA)
             {
-               if (n && (fl & STBSP__TRIPLET_COMMA) && (dp - n) % 3 == 0)
+               stbsp__uint32 digit;
+               for (digit = 0; digit < n; ++digit)
                {
-                  *s++ = stbsp__comma;
+                  if (digit && (dp - digit) % 3 == 0)
+                  {
+                     *s++ = stbsp__comma;
+                  }
+                  *s++ = sn[digit];
                }
-               *s++ = sn[n];
+            }
+            else
+            {
+               s = stbsp__copy_bytes(s, sn, n);
             }
             sn += n;
             l -= n;
@@ -1043,10 +1054,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          {
             l = pr;
          }
-         for (n = 0; n < l; ++n)
-         {
-            *s++ = sn[n];
-         }
+         s = stbsp__copy_bytes(s, sn, l);
          tz = pr - (stbsp__int32)l;
          pr = 0;
 
