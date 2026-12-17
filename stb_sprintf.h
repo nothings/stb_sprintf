@@ -392,10 +392,12 @@ static int stbsp__has_zero64(stbsp__uint64 value)
 #endif
 #endif
 
+#if !defined(STBSP__BYTE_SCAN) || STBSP__WORD_BYTES == 4
 static void stbsp__write32(char *Out, stbsp__uint32 value)
 {
    stbsp__copy4(Out, (char const *)&value);
 }
+#endif
 
 #if STBSP__WORD_BYTES == 8
 static void stbsp__write64(char *Out, stbsp__uint64 value)
@@ -426,13 +428,20 @@ static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
    return Out;
 }
 
-// Share the four-byte pattern loop so Clang doesn't call memset separately for the tail.
+#if defined(__clang__)
+// Keep the pattern variable so Clang doesn't turn short fills into memset calls.
+__attribute__((__noinline__))
+#endif
 static char *stbsp__fill_pattern(char *Out, stbsp__uint32 pattern, stbsp__uint32 count)
 {
-   stbsp__uint32 tail = count & 3;
+   char *const end = Out + count;
+   stbsp__uint32 tail = count & (STBSP__WORD_BYTES - 1);
    stbsp__uint32 words = count / STBSP__WORD_BYTES;
 #if STBSP__WORD_BYTES == 8
    stbsp__uint64 const pair = ((stbsp__uint64)pattern << 32) | pattern;
+   char const *const bytes = (char const *)&pair;
+#else
+   char const *const bytes = (char const *)&pattern;
 #endif
    while (words)
    {
@@ -444,20 +453,13 @@ static char *stbsp__fill_pattern(char *Out, stbsp__uint32 pattern, stbsp__uint32
       Out += STBSP__WORD_BYTES;
       --words;
    }
-#if STBSP__WORD_BYTES == 8
-   if (count & 4)
-   {
-      stbsp__write32(Out, pattern);
-      Out += 4;
-   }
-#endif
-   // Count down so MSVC keeps the last one to three bytes inline.
+   // Count down so MSVC emits byte stores instead of calling memcpy.
    while (tail)
    {
       --tail;
-      Out[tail] = ((char const *)&pattern)[tail];
+      Out[tail] = bytes[tail];
    }
-   return Out + (count & 3);
+   return end;
 }
 
 static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count)

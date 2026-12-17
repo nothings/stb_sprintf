@@ -850,6 +850,8 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect(std::string(17, 'x') + "0000,001", "%s%'08d", "xxxxxxxxxxxxxxxxx", 1);
         stbsp_set_separators('_', '.');
         Tests.Expect("0000_001", "%'08i", 1);
+        // Four through eight padding bytes, including a separator in the second half of a word.
+        Tests.Expect("0_001|00_001|000_001|0_000_012|00_000_012", "%'05d|%'06d|%'07d|%'09d|%'010d", 1, 1, 1, 12, 12);
         for (int Width = 32; Width < 40; ++Width)
         {
             std::string Padded(Width, '0');
