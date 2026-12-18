@@ -440,6 +440,20 @@ static char *stbsp__copy_bytes(char *Out, char const *src, stbsp__uint32 count)
    return Out;
 }
 
+static char *stbsp__copy_field(char *Out, char const *src, stbsp__uint32 count)
+{
+#if STBSP__WORD_BYTES == 8 && !defined(STB_SPRINTF_NOUNALIGNED)
+   if (count >= 4 && count < 8)
+   {
+      // Overlap the first and last four bytes to stay inside the field without a byte loop.
+      stbsp__copy4(Out, src);
+      stbsp__copy4(Out + count - 4, src + count - 4);
+      return Out + count;
+   }
+#endif
+   return stbsp__copy_bytes(Out, src, count);
+}
+
 #if defined(__clang__)
 // Keep the pattern variable so Clang doesn't turn short fills into memset calls.
 __attribute__((__noinline__))
@@ -1557,7 +1571,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__int32 i;
             stbsp__cb_buf_clamp(i, n);
             n -= i;
-            bf = stbsp__copy_bytes(bf, s, i);
+            bf = stbsp__copy_field(bf, s, i);
             s += i;
             stbsp__chk_cb_buf(zero_run == 0);
          }

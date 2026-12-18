@@ -1018,6 +1018,16 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("hello/world", Format + 3, Source + 3, "world");
         Tests.Expect("abcdefghijklmnopqrstuvwxyz0123456789", "%s%s%s%s%s%s%s%s",
                      "abcd", "e", "fghijkl", "mn", "opqrst", "uvw", "xyz01", "23456789");
+        for (int Value : { 1, 12, 123, 1234, 12345, 123456, 1234567, 12345678 })
+        {
+            Tests.Compare("%d", Value);
+            Tests.Compare("%d/%+d", -Value, Value);
+        }
+        for (int Room = 4; Room <= 7 && Room <= STB_SPRINTF_MIN; ++Room)
+        {
+            const std::string Prefix(STB_SPRINTF_MIN - Room, 'x');
+            Tests.ExpectFirstChunk(Prefix + std::string("12345678", Room), "%s%d", Prefix.c_str(), 12345678);
+        }
         for (int Offset = 0; Offset < 8; ++Offset)
         {
             Tests.Compare(":%.*s!", 64 + Offset, Blocks.c_str());
