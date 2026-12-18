@@ -754,6 +754,9 @@ void TestIssueCases(TestCases &Tests)
         Tests.Compare("%.7e|%.8e|%.9e|%.16e", 1.0078125, 1.00390625, 1.001953125, 1.0000152587890625);
         Tests.Compare("%.7f|%.8f|%.9f|%.16f", 1.0078125, 1.00390625, 1.001953125, 1.0000152587890625);
         Tests.Expect("12,345,678.00390625", "%'.8f", 12345678.00390625);
+        Tests.Expect("1,234.125|12,345.125|123,456.125", "%'.3f|%'.3f|%'.3f", 1234.125, 12345.125, 123456.125);
+        Tests.Expect("0.|-0.00|0.0001|0.000000e+00", "%#.0f|%.2f|%.4g|%e", 0.0, -0.001, 0.0001, 0.0);
+        Tests.Expect("0x1p+9|0X1P-10|0x1p+100|0X1P-1000", "%.0a|%.0A|%.0a|%.0A", 0x1p9, 0x1p-10, 0x1p100, 0x1p-1000);
         Tests.Expect("18,446,744,073,709,551,615|10,000,000,000,000,001", "%'llu|%'llu",
                      18446744073709551615ULL, 10000000000000001ULL);
         stbsp_set_separators('_', ',');
@@ -862,6 +865,9 @@ void TestIssueCases(TestCases &Tests)
             // Shift the padded hex prefix, unpadded sign and exponent across callback boundaries.
             Tests.Compare("%.*s:%#0*x|%+.2e", Pad, "abcdefghijklmnopqrstuvwx", Pad + 3, 1u, 1.25);
         }
+        Tests.Compare("%c%1c%-1c%3c%-3c%%", 0, 'A', 'B', 0, 'C');
+        Tests.Expect("+7|+7|-7|7|+0.|-0.", "% +d|%+ d|% +d|%+ u|%+ #.0f|% +#.0f", 7, 7, -7, 7u, 0.0, -0.0);
+        Tests.Expect("2.0 k|2.0 Ki|2.0 K|2.0K", "%$d|%$$d|%$$$d|%$_$$$d", 2000, 2048, 2048, 2048);
         Tests.Expect(std::string(15, ' ') + "1,234,567", "%'24d", 1234567);
         Tests.Expect("-1,234,567" + std::string(14, ' '), "%-'24d", -1234567);
         Tests.Expect(std::string(16, ' ') + "0000,001", "%'24.8d", 1);
@@ -953,15 +959,24 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect(Literal, Literal);
         Tests.Expect(Literal + 1, Literal + 1);
         Tests.Expect("abcd%efgh", "abcd%%efgh");
+        alignas(8) char const HighBytes[] = "\245\200\377\001$\244!%%\201.";
+        Tests.Expect("\245\200\377\001$\244!%\201.", HighBytes);
+#if STB_SPRINTF_MIN >= 8
+        // The '%' is the last byte in the aligned word. Its field can fill the chunk.
+        alignas(16) char const AtEnd[] = "xxxxxx%sabcdefg%d";
+        std::string const Fill(STB_SPRINTF_MIN - 8, 'x');
+        Tests.ExpectFirstChunk(Fill + "abcdefg1", AtEnd + 6, Fill.c_str(), 12);
+#endif
 
-        alignas(8) char Pattern[40];
-        for (int End = 8; End < 24; ++End)
+        alignas(16) char Pattern[48];
+        for (int End = 8; End < 32; ++End)
         {
             std::memset(Pattern, 'a', sizeof(Pattern));
             std::memcpy(Pattern + End, "%s%%end", sizeof("%s%%end"));
-            for (int Start = 0; Start < 8; ++Start)
+            for (int Start = 0; Start < 16 && Start < End; ++Start)
             {
                 Tests.Expect(std::string(End - Start, 'a') + "42%end", Pattern + Start, "42");
+                Tests.Expect(std::string(Pattern + Start), "%s", Pattern + Start);
             }
             Pattern[End] = '\0';
             Tests.Expect(std::string(End, 'a'), Pattern);
@@ -978,6 +993,12 @@ void TestIssueCases(TestCases &Tests)
         constexpr bool bByteScan = false;
 #endif
         Tests.ExpectFirstChunk(Prefix + (bByteScan ? "ABC" : "ABCD"), Boundary + 6, Prefix.c_str());
+#if STB_SPRINTF_MIN >= 12
+        // Four bytes followed by an aligned eight can fill the chunk before '%%'.
+        alignas(16) char const Pair[] = "xx%sabcdefghijkl%%";
+        std::string const BeforePair(STB_SPRINTF_MIN - 12, 'x');
+        Tests.ExpectFirstChunk(BeforePair + (bByteScan ? "abcdefghijk" : "abcdefghijkl"), Pair + 2, BeforePair.c_str());
+#endif
 #endif
     }
     if (Tests.WantsIssue(34))
@@ -1046,10 +1067,21 @@ void TestIssueCases(TestCases &Tests)
             Tests.Compare("%d", Value);
             Tests.Compare("%d/%+d", -Value, Value);
         }
-        for (int Room = 4; Room <= 7 && Room <= STB_SPRINTF_MIN; ++Room)
+        for (int Room = 2; Room <= 33 && Room <= STB_SPRINTF_MIN; ++Room)
         {
-            const std::string Prefix(STB_SPRINTF_MIN - Room, 'x');
-            Tests.ExpectFirstChunk(Prefix + std::string("12345678", Room), "%s%d", Prefix.c_str(), 12345678);
+            std::string const Prefix(STB_SPRINTF_MIN - Room, 'x');
+            Tests.ExpectFirstChunk(Prefix + Blocks.substr(0, Room), "%s%s", Prefix.c_str(), Blocks.c_str());
+            if (Room <= 8)
+            {
+                Tests.ExpectFirstChunk(Prefix + std::string("12345678", Room), "%s%d", Prefix.c_str(), 12345678);
+            }
+        }
+        // Every bounded read ends exactly at the end of the unterminated source.
+        alignas(16) char Field[65];
+        std::memcpy(Field, Blocks.data(), sizeof(Field));
+        for (int Length = 1; Length <= static_cast<int>(sizeof(Field)); ++Length)
+        {
+            Tests.Compare("[%.*s]", Length, Field + sizeof(Field) - Length);
         }
         for (int Offset = 0; Offset < 8; ++Offset)
         {
