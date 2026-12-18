@@ -88,7 +88,7 @@ void TestLibcCases(Suite &Tests)
     Tests.Expect("1.400000", "%f", 1.4);
     Tests.Expect("1.500000", "%f", 1.5);
     Tests.Expect("1.0613", "%.4f", 1.06125);
-    Tests.Known("halfway rounding", "1.0312", "1.0313", "%.4f", 1.03125);
+    Tests.Expect("1.0312", "%.4f", 1.03125);
     Tests.Expect("1.38", "%.2f", 1.375);
     Tests.Expect("1.4", "%.1f", 1.375);
     Tests.Expect("1.4", "%.1lf", 1.375);
@@ -96,7 +96,7 @@ void TestLibcCases(Suite &Tests)
     Tests.Expect("1.1000000000000001", "%.16f", 1.1);
     Tests.Expect("1.10000000000000009", "%.17f", 1.1);
     Tests.Expect("1.50e+06", "%.2e", 1500001.0);
-    Tests.Known("halfway rounding", "1.50e+06", "1.51e+06", "%.2e", 1505000.0);
+    Tests.Expect("1.50e+06", "%.2e", 1505000.0);
     Tests.Expect("1.51e+06", "%.2e", 1505000.00000095367431640625);
     Tests.Expect("1.51e+06", "%.2e", 1505001.0);
     Tests.Expect("1.51e+06", "%.2e", 1506000.0);
@@ -184,9 +184,9 @@ void TestPalandCases(Suite &Tests)
     Tests.Compare("%+040.3g", 5.5);
     Tests.Compare("%040g", 1e100);
 
-    Tests.Known("halfway rounding", "0.2", "0.3", "%.1f", 0.25);
+    Tests.Expect("0.2", "%.1f", 0.25);
     Tests.Expect("0.8", "%.1f", 0.75);
-    Tests.Known("halfway rounding", "2", "3", "%.0f", 2.5);
+    Tests.Expect("2", "%.0f", 2.5);
     Tests.Expect("4", "%.0f", 3.5);
     const char *const Tiny[] =
     {

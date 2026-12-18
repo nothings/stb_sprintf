@@ -52,9 +52,8 @@ and the source itself. If you just include it normally, you just get
 the header file function definitions. To get the code, you include
 it from a C or C++ file and define STB_SPRINTF_IMPLEMENTATION first.
 
-It only uses va_args macros from the C runtime to do it's work. It
-does cast doubles to S64s and shifts and divides U64s, which does
-drag in CRT code on most platforms.
+The formatter uses stdarg macros and fixed-size copies. Some targets
+need compiler runtime helpers for 64-bit integer arithmetic.
 
 It compiles to roughly 8K with float support, and 4K without.
 As a comparison, when using MSVC static libs, calling sprintf drags
@@ -85,15 +84,11 @@ void stbsp_set_separators( char comma, char period )
 
 FLOATS/DOUBLES:
 ===============
-This code uses a internal float->ascii conversion method that uses
-doubles with error correction (double-doubles, for ~105 bits of
-precision).  This conversion is round-trip perfect - that is, an atof
-of the values output here will give you the bit-exact double back.
-
-One difference is that our insignificant digits will be different than
-with MSVC or GCC (but they don't match each other either).  We also
-don't attempt to find the minimum length matching float (pre-MSVC15
-doesn't either).
+For %e, %f and %g, decimal conversion rounds to nearest, with ties to
+an even last digit. It computes up to 18 significant digits. Additional
+places are filled with zeros, not the full decimal expansion. Use %.17g
+to round-trip a finite IEEE double through a correctly rounded parser.
+The default %g precision is six significant digits.
 
 If you don't need float or doubles at all, define STB_SPRINTF_NOFLOAT
 and you'll save 4K of code space.
@@ -249,8 +244,9 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 // The converter writes up to 20 digits backwards in eight-digit chunks.
 // The rest of num holds the digits with separators and a decimal point.
 #define STBSP__DIGIT_SPACE 32
-static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, char *out, stbsp__int32 *decimal_pos, double value, stbsp__uint32 frac_digits);
-static stbsp__int32 stbsp__real_to_parts(stbsp__int64 *bits, stbsp__int32 *expo, double value);
+// Nonnegative precision counts decimal places; negative precision requests -precision significant digits.
+static stbsp__int32 stbsp__real_to_str(char const **OutStart, stbsp__uint32 *OutLen, char *Out, int *OutDecimalPos, double value, int precision);
+static stbsp__int32 stbsp__real_to_parts(stbsp__uint64 *OutFraction, int *OutExponent, double value);
 #define STBSP__SPECIAL 0x7000
 #endif
 
@@ -516,6 +512,58 @@ static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint
 #endif
    digits[comma] = stbsp__comma;
    return stbsp__fill_pattern(Out, pattern, count);
+}
+
+// Write backwards in eight-digit blocks, leaving the leading block unpadded.
+static char *stbsp__write_decimal(char *OutEnd, stbsp__uint64 value)
+{
+   for (;;)
+   {
+      char *const block = OutEnd - 8;
+      stbsp__uint32 n;
+      if (value >= 100000000)
+      {
+         n = (stbsp__uint32)(value % 100000000);
+         value /= 100000000;
+#if STBSP__WORD_BYTES == 8 && !defined(STB_SPRINTF_NOUNALIGNED)
+         stbsp__write64(block, 0x3030303030303030ULL);
+#else
+         stbsp__fill_chars(block, '0', 8);
+#endif
+      }
+      else
+      {
+         n = (stbsp__uint32)value;
+         value = 0;
+      }
+      do
+      {
+         OutEnd -= 2;
+         stbsp__write_digit_pair(OutEnd, n % 100);
+         n /= 100;
+      } while (n);
+      if (!value)
+      {
+         return OutEnd + (OutEnd[0] == '0');
+      }
+      OutEnd = block;
+   }
+}
+
+// The integer part includes any implied zeros following the stored digits.
+static char *stbsp__group_digits(char *Out, char const *src, stbsp__uint32 count, stbsp__uint32 integer_digits)
+{
+   stbsp__uint32 i;
+   STBSP__NO_UNROLL_LOOP_START
+   for (i = 0; i < count; ++i)
+   {
+      if (i && (integer_digits - i) % 3 == 0)
+      {
+         *Out++ = stbsp__comma;
+      }
+      *Out++ = src[i];
+   }
+   return Out;
 }
 
 #undef stbsp__copy2
@@ -946,9 +994,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       case 'a': // hex float
          h = (f[0] == 'A') ? hexu : hex;
          fv = va_arg(va, double);
-         // read the double into a string
-         if (stbsp__real_to_parts((stbsp__int64 *)&n64, &dp, fv))
+         if (stbsp__real_to_parts(&n64, &dp, fv))
+         {
             fl |= STBSP__NEGATIVE;
+         }
          if (dp == 2047 - 1023)
          {
             goto doafloat;
@@ -1024,49 +1073,49 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       case 'g': // float
          h = (f[0] == 'G') ? hexu : hex;
          fv = va_arg(va, double);
-         if (pr == -1)
+         if (pr < 0)
+         {
             pr = 6;
+         }
          else if (pr == 0)
-            pr = 1; // default is 6
-         // read the double into a string
-         if (stbsp__real_to_str(&sn, &l, num, &dp, fv, (pr - 1) | 0x80000000))
+         {
+            pr = 1;
+         }
+         if (stbsp__real_to_str(&sn, &l, num, &dp, fv, -pr))
+         {
             fl |= STBSP__NEGATIVE;
-
-         // clamp the precision and delete extra zeros after clamp
-         n = pr;
-         l = (dp != STBSP__SPECIAL && l > n) ? n : l;
-         while ((l > 1) && (pr) && (sn[l - 1] == '0')) {
-            --pr;
-            --l;
          }
 
-         // should we use %e
-         if ((dp <= -4) || (dp > (stbsp__int32)n)) {
-            if (pr > (stbsp__int32)l)
-               pr = l - 1;
-            else if (pr)
-               --pr; // when using %e, there is one digit before the decimal
-            pr = (fl & STBSP__LEADING_0X) ? (stbsp__int32)n - 1 : pr;
+         // Choose the notation using the rounded exponent and the requested precision.
+         n = pr;
+         if (!(fl & STBSP__LEADING_0X))
+         {
+            while (l > 1 && sn[l - 1] == '0')
+            {
+               --l;
+            }
+            pr = (stbsp__int32)l;
+         }
+         if (dp <= -4 || dp > (stbsp__int32)n)
+         {
+            --pr;
             goto doexpfromg;
          }
-         // this is the insane action to get the pr to match %g semantics for %f
-         if (dp > 0) {
-            pr = (dp < (stbsp__int32)l) ? l - dp : 0;
-         } else {
-            pr = -dp + ((pr > (stbsp__int32)l) ? (stbsp__int32) l : pr);
-         }
-         pr = (fl & STBSP__LEADING_0X) ? (stbsp__int32)n - dp : pr;
+         pr = pr > dp ? pr - dp : 0;
          goto dofloatfromg;
 
       case 'E': // float
       case 'e': // float
          h = (f[0] == 'E') ? hexu : hex;
          fv = va_arg(va, double);
-         if (pr == -1)
-            pr = 6; // default is 6
-         // read the double into a string
-         if (stbsp__real_to_str(&sn, &l, num, &dp, fv, pr | 0x80000000))
+         if (pr < 0)
+         {
+            pr = 6;
+         }
+         if (stbsp__real_to_str(&sn, &l, num, &dp, fv, -1 - pr))
+         {
             fl |= STBSP__NEGATIVE;
+         }
       doexpfromg:
          tail[0] = 0;
          stbsp__lead_sign(fl, lead);
@@ -1133,11 +1182,14 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                fl += 0x1000000;
             }
          }
-         if (pr == -1)
-            pr = 6; // default is 6
-         // read the double into a string
+         if (pr < 0)
+         {
+            pr = 6;
+         }
          if (stbsp__real_to_str(&sn, &l, num, &dp, fv, pr))
+         {
             fl |= STBSP__NEGATIVE;
+         }
       dofloatfromg:
          tail[0] = 0;
          stbsp__lead_sign(fl, lead);
@@ -1158,15 +1210,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             n = l < (stbsp__uint32)dp ? l : (stbsp__uint32)dp;
             if (fl & STBSP__TRIPLET_COMMA)
             {
-               stbsp__uint32 digit;
-               for (digit = 0; digit < n; ++digit)
-               {
-                  if (digit && (dp - digit) % 3 == 0)
-                  {
-                     *s++ = stbsp__comma;
-                  }
-                  *s++ = sn[digit];
-               }
+               s = stbsp__group_digits(s, sn, n, (stbsp__uint32)dp);
             }
             else
             {
@@ -1371,63 +1415,16 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
 #endif
 
-         // convert to string
-         s = num + STBSP__NUMSZ;
-         l = 0;
-
-         for (;;) {
-            // do in 32-bit chunks (avoid lots of 64-bit divides even with constant denominators)
-            char *o = s - 8;
-            if (n64 >= 100000000) {
-               n = (stbsp__uint32)(n64 % 100000000);
-               n64 /= 100000000;
-            } else {
-               n = (stbsp__uint32)n64;
-               n64 = 0;
-            }
-            if ((fl & STBSP__TRIPLET_COMMA) == 0) {
-               do {
-                  s -= 2;
-                  stbsp__write_digit_pair(s, n % 100);
-                  n /= 100;
-               } while (n);
-            }
-            while (n) {
-               if ((fl & STBSP__TRIPLET_COMMA) && (l++ == 3)) {
-                  l = 0;
-                  *--s = stbsp__comma;
-                  --o;
-               } else {
-                  *--s = (char)(n % 10) + '0';
-                  n /= 10;
-               }
-            }
-            if (n64 == 0) {
-               if (s != num + STBSP__NUMSZ && s[0] == '0')
-               {
-                  ++s;
-               }
-               break;
-            }
-            while (s != o)
-               if ((fl & STBSP__TRIPLET_COMMA) && (l++ == 3)) {
-                  l = 0;
-                  *--s = stbsp__comma;
-                  --o;
-               } else {
-                  *--s = '0';
-               }
+         s = stbsp__write_decimal(num + STBSP__NUMSZ, n64);
+         l = (stbsp__uint32)((num + STBSP__NUMSZ) - s);
+         if ((fl & STBSP__TRIPLET_COMMA) && l > 3)
+         {
+            // The grouped field at the front fits before the 20 digits at the end.
+            l = (stbsp__uint32)(stbsp__group_digits(num, s, l, l) - num);
+            s = num;
          }
-
          tail[0] = 0;
          stbsp__lead_sign(fl, lead);
-
-         // get the length that we copied
-         l = (stbsp__uint32)((num + STBSP__NUMSZ) - s);
-         if (l == 0) {
-            *--s = '0';
-            l = 1;
-         }
          fl &= ~(pr >= 0 ? STBSP__LEADINGZERO : 0);
          l = (pr == 0 && l == 1 && s[0] == '0') ? 0 : l;
          cs = l + (3 << 24);
@@ -1767,378 +1764,236 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintf)(char * STBSP__RESTRICT buf, 
 
 #ifndef STB_SPRINTF_NOFLOAT
 
-// Transfer the double's representation without aliasing it through an integer pointer.
-#define STBSP__COPYFP(Out, Src) stbsp__copy8(&(Out), &(Src))
-
-// get float info
-static stbsp__int32 stbsp__real_to_parts(stbsp__int64 *bits, stbsp__int32 *expo, double value)
+static stbsp__int32 stbsp__real_to_parts(stbsp__uint64 *OutFraction, int *OutExponent, double value)
 {
-   double d;
-   stbsp__int64 b = 0;
-
-   // load value and round at the frac_digits
-   d = value;
-
-   STBSP__COPYFP(b, d);
-
-   *bits = b & ((((stbsp__uint64)1) << 52) - 1);
-   *expo = (stbsp__int32)(((b >> 52) & 2047) - 1023);
-
-   return (stbsp__int32)((stbsp__uint64) b >> 63);
+   stbsp__uint64 bits;
+   stbsp__copy8(&bits, &value);
+   *OutFraction = bits & ((1ULL << 52) - 1);
+   *OutExponent = (int)((bits >> 52) & 2047) - 1023;
+   return (int)(bits >> 63);
 }
 
-static double const stbsp__bot[23] = {
-   1e+000, 1e+001, 1e+002, 1e+003, 1e+004, 1e+005, 1e+006, 1e+007, 1e+008, 1e+009, 1e+010, 1e+011,
-   1e+012, 1e+013, 1e+014, 1e+015, 1e+016, 1e+017, 1e+018, 1e+019, 1e+020, 1e+021, 1e+022
-};
-static double const stbsp__negbot[22] = {
-   1e-001, 1e-002, 1e-003, 1e-004, 1e-005, 1e-006, 1e-007, 1e-008, 1e-009, 1e-010, 1e-011,
-   1e-012, 1e-013, 1e-014, 1e-015, 1e-016, 1e-017, 1e-018, 1e-019, 1e-020, 1e-021, 1e-022
-};
-static double const stbsp__negboterr[22] = {
-   -5.551115123125783e-018,  -2.0816681711721684e-019, -2.0816681711721686e-020, -4.7921736023859299e-021, -8.1803053914031305e-022, 4.5251888174113741e-023,
-   4.5251888174113739e-024,  -2.0922560830128471e-025, -6.2281591457779853e-026, -3.6432197315497743e-027, 6.0503030718060191e-028,  2.0113352370744385e-029,
-   -3.0373745563400371e-030, 1.1806906454401013e-032,  -7.7705399876661076e-032, 2.0902213275965398e-033,  -7.1542424054621921e-034, -7.1542424054621926e-035,
-   2.4754073164739869e-036,  5.4846728545790429e-037,  9.2462547772103625e-038,  -4.8596774326570872e-039
-};
-static double const stbsp__top[13] = {
-   1e+023, 1e+046, 1e+069, 1e+092, 1e+115, 1e+138, 1e+161, 1e+184, 1e+207, 1e+230, 1e+253, 1e+276, 1e+299
-};
-static double const stbsp__negtop[13] = {
-   1e-023, 1e-046, 1e-069, 1e-092, 1e-115, 1e-138, 1e-161, 1e-184, 1e-207, 1e-230, 1e-253, 1e-276, 1e-299
-};
-static double const stbsp__toperr[13] = {
-   8388608,
-   6.8601809640529717e+028,
-   -7.253143638152921e+052,
-   -4.3377296974619174e+075,
-   -1.5559416129466825e+098,
-   -3.2841562489204913e+121,
-   -3.7745893248228135e+144,
-   -1.7356668416969134e+167,
-   -3.8893577551088374e+190,
-   -9.9566444326005119e+213,
-   6.3641293062232429e+236,
-   -5.2069140800249813e+259,
-   -5.2504760255204387e+282
-};
-static double const stbsp__negtoperr[13] = {
-   3.9565301985100693e-040,  -2.299904345391321e-063,  3.6506201437945798e-086,  1.1875228833981544e-109,
-   -5.0644902316928607e-132, -6.7156837247865426e-155, -2.812077463003139e-178,  -5.7778912386589953e-201,
-   7.4997100559334532e-224,  -4.6439668915134491e-247, -6.3691100762962136e-270, -9.436808465446358e-293,
-   8.0970921678014997e-317
+// Unrounded scaling: https://research.swtch.com/fp (Russ Cox).
+static stbsp__uint64 const stbsp__powten[] =
+{
+   1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+   10000000000ULL, 100000000000ULL, 1000000000000ULL, 10000000000000ULL,
+   100000000000000ULL, 1000000000000000ULL, 10000000000000000ULL,
+   100000000000000000ULL, 1000000000000000000ULL, 10000000000000000000ULL
 };
 
-#if defined(_MSC_VER) && (_MSC_VER <= 1200)
-static stbsp__uint64 const stbsp__powten[20] = {
-   1,
-   10,
-   100,
-   1000,
-   10000,
-   100000,
-   1000000,
-   10000000,
-   100000000,
-   1000000000,
-   10000000000,
-   100000000000,
-   1000000000000,
-   10000000000000,
-   100000000000000,
-   1000000000000000,
-   10000000000000000,
-   100000000000000000,
-   1000000000000000000,
-   10000000000000000000U
+// Normalize 10^p to [2^127, 2^128). Each row stores the high and low words
+// of the nearest integer at p = 19*k, plus corrections for offsets r = 0..18.
+// Bit 63 records rounding down. At bit 3*r, two bits correct the high word
+// independently of the low product; the third corrects the low word after
+// adding the rounding bit. The reconstructed multiplier rounds up.
+static stbsp__uint64 const stbsp__powers[][3] =
+{
+   { 0x818995ce7aa0e1b2ULL, 0x7343efebd1940994ULL, 0x016c36896d361208ULL }, // 10^-323
+   { 0x8c71dcd9ba0b4925ULL, 0x9ff0c08b7f1d0b15ULL, 0x0049249229b69948ULL }, // 10^-304
+   { 0x9845418c345644d6ULL, 0x830a13896b78aaaaULL, 0x010d265201840248ULL }, // 10^-285
+   { 0xa5178fff668ae0b6ULL, 0x626e974dbe39a873ULL, 0x012cb65b2d92cb20ULL }, // 10^-266
+   { 0xb2fe3f0b8599ef07ULL, 0x861fa7e6dcb4aa15ULL, 0x8001001001000208ULL }, // 10^-247
+   { 0xc21094364dfb5636ULL, 0x985915fc12f542e5ULL, 0x0125b00b0db65b08ULL }, // 10^-228
+   { 0xd267caa862a12d66ULL, 0xd072df63c324fd7cULL, 0x016db2cb4cb6db68ULL }, // 10^-209
+   { 0xe41f3d6a7377eecaULL, 0x20caba5f1d9e4a94ULL, 0x0124824924904920ULL }, // 10^-190
+   { 0xf7549530e188c128ULL, 0xd12bee59e68ef47dULL, 0x012d92db6d96d120ULL }, // 10^-171
+   { 0x8613fd0145877585ULL, 0xbd06742ce95f5f37ULL, 0x006d241a5104db68ULL }, // 10^-152
+   { 0x915e2486ef32cd60ULL, 0x0ace1474dc1d122fULL, 0x0024b24924924920ULL }, // 10^-133
+   { 0x9d9ba7832936edc0ULL, 0xd54b944b84aa4c0eULL, 0x016cb6db6a269b68ULL }, // 10^-114
+   { 0xaae103b5fcd2a881ULL, 0xd652bdc29f26a11aULL, 0x0111944b6d249248ULL }, // 10^-95
+   { 0xb94470938fa89bceULL, 0xf808e40e8d5b3e6aULL, 0x0165b6db6d36eb68ULL }, // 10^-76
+   { 0xc8de047564d20a8bULL, 0xf245825a5a445275ULL, 0x806d24d86ca65248ULL }, // 10^-57
+   { 0xd9c7dced53c72255ULL, 0x96e7bd358c904a21ULL, 0x810120804c140000ULL }, // 10^-38
+   { 0xec1e4a7db69561a5ULL, 0x2b31e9e3d06c32e5ULL, 0x8000040000041040ULL }, // 10^-19
+   { 0x8000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL }, // 10^0
+   { 0x8ac7230489e80000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL }, // 10^19
+   { 0x96769950b50d88f4ULL, 0x1314448000000000ULL, 0x0100000000000000ULL }, // 10^38
+   { 0xa321f2d7226895c7ULL, 0xaff72d52192b6a0dULL, 0x800914924d24d288ULL }, // 10^57
+   { 0xb0de65388cc8ada8ULL, 0x3b25a55f43294bccULL, 0x012586c924804100ULL }, // 10^76
+   { 0xbfc2ef456ae276e8ULL, 0x9e3fedd8c321a67fULL, 0x016d94496db68220ULL }, // 10^95
+   { 0xcfe87f7cef46ff16ULL, 0xe612641865679a64ULL, 0x016932d96d269a28ULL }, // 10^114
+   { 0xe16a1dc9d8545e94ULL, 0xf4296dd6fef3d67bULL, 0x0005b01b49a6d268ULL }, // 10^133
+   { 0xf46518c2ef5b8cd1ULL, 0x7eb258665fc25d69ULL, 0x804830d345000000ULL }, // 10^152
+   { 0x847c9b5d7c2e09b7ULL, 0x69956135febada11ULL, 0x8069a65369b4db48ULL }, // 10^171
+   { 0x8fa475791a569d10ULL, 0xf96e017d694487bdULL, 0x01b6dacb61375b68ULL }, // 10^190
+   { 0x9bbcc7a142b17ccbULL, 0x88a66076400bb692ULL, 0x014912936d309848ULL }, // 10^209
+   { 0xa8d9d1535ce3b396ULL, 0x7f1839a741a14d0dULL, 0x8048b2ca05021808ULL }, // 10^228
+   { 0xb7118682dbb66a77ULL, 0x3fbc8c33221dc2a2ULL, 0x010112c92492c968ULL }, // 10^247
+   { 0xc67bb4597ce2ce48ULL, 0xb143c6053edcd0d5ULL, 0x8061208a48041000ULL }, // 10^266
+   { 0xd732290fbacaf133ULL, 0xa97c177947ad4095ULL, 0x800d925a48844248ULL }, // 10^285
+   { 0xe950df20247c83fdULL, 0x47c6b82ef32a2069ULL, 0x816494002c108000ULL }, // 10^304
+   { 0xfcf62c1dee382c42ULL, 0x46729e03dd9ed7b5ULL, 0x800000c800100800ULL }, // 10^323
 };
-#define stbsp__tento19th ((stbsp__uint64)1000000000000000000)
-#else
-static stbsp__uint64 const stbsp__powten[20] = {
-   1,
-   10,
-   100,
-   1000,
-   10000,
-   100000,
-   1000000,
-   10000000,
-   100000000,
-   1000000000,
-   10000000000ULL,
-   100000000000ULL,
-   1000000000000ULL,
-   10000000000000ULL,
-   100000000000000ULL,
-   1000000000000000ULL,
-   10000000000000000ULL,
-   100000000000000000ULL,
-   1000000000000000000ULL,
-   10000000000000000000ULL
-};
-#define stbsp__tento19th (1000000000000000000ULL)
+
+#if defined(_MSC_VER) && !defined(__SIZEOF_INT128__) && (defined(_M_X64) || defined(_M_ARM64) || defined(_M_ARM64EC))
+#include <intrin.h>
 #endif
 
-#define stbsp__ddmulthi(oh, ol, xh, yh)                            \
-   {                                                               \
-      double ahi = 0, alo, bhi = 0, blo;                           \
-      stbsp__int64 bt;                                             \
-      oh = xh * yh;                                                \
-      STBSP__COPYFP(bt, xh);                                       \
-      bt &= ((~(stbsp__uint64)0) << 27);                           \
-      STBSP__COPYFP(ahi, bt);                                      \
-      alo = xh - ahi;                                              \
-      STBSP__COPYFP(bt, yh);                                       \
-      bt &= ((~(stbsp__uint64)0) << 27);                           \
-      STBSP__COPYFP(bhi, bt);                                      \
-      blo = yh - bhi;                                              \
-      ol = ((ahi * bhi - oh) + ahi * blo + alo * bhi) + alo * blo; \
-   }
-
-#define stbsp__ddtoS64(ob, xh, xl)          \
-   {                                        \
-      double ahi = 0, alo, vh, t;           \
-      ob = (stbsp__int64)xh;                \
-      vh = (double)ob;                      \
-      ahi = (xh - vh);                      \
-      t = (ahi - xh);                       \
-      alo = (xh - (ahi - t)) - (vh + t);    \
-      ob += (stbsp__int64)(ahi + alo + xl); \
-   }
-
-#define stbsp__ddrenorm(oh, ol) \
-   {                            \
-      double s;                 \
-      s = oh + ol;              \
-      ol = ol - (s - oh);       \
-      oh = s;                   \
-   }
-
-#define stbsp__ddmultlo(oh, ol, xh, xl, yh, yl) ol = ol + (xh * yl + xl * yh);
-
-#define stbsp__ddmultlos(oh, ol, xh, yl) ol = ol + (xh * yl);
-
-static void stbsp__raise_to_power10(double *ohi, double *olo, double d, stbsp__int32 power) // power can be -323 to +350
+static stbsp__uint64 stbsp__mul128(stbsp__uint64 a, stbsp__uint64 b, stbsp__uint64 *OutHigh)
 {
-   double ph, pl;
-   if ((power >= 0) && (power <= 22)) {
-      stbsp__ddmulthi(ph, pl, d, stbsp__bot[power]);
-   } else {
-      stbsp__int32 e, et, eb;
-      double p2h, p2l;
-
-      e = power;
-      if (power < 0)
-         e = -e;
-      et = (e * 0x2c9) >> 14; /* %23 */
-      if (et > 13)
-         et = 13;
-      eb = e - (et * 23);
-
-      ph = d;
-      pl = 0.0;
-      if (power < 0) {
-         if (eb) {
-            --eb;
-            stbsp__ddmulthi(ph, pl, d, stbsp__negbot[eb]);
-            stbsp__ddmultlos(ph, pl, d, stbsp__negboterr[eb]);
-         }
-         if (et) {
-            stbsp__ddrenorm(ph, pl);
-            --et;
-            stbsp__ddmulthi(p2h, p2l, ph, stbsp__negtop[et]);
-            stbsp__ddmultlo(p2h, p2l, ph, pl, stbsp__negtop[et], stbsp__negtoperr[et]);
-            ph = p2h;
-            pl = p2l;
-         }
-      } else {
-         if (eb) {
-            e = eb;
-            if (eb > 22)
-               eb = 22;
-            e -= eb;
-            stbsp__ddmulthi(ph, pl, d, stbsp__bot[eb]);
-            if (e) {
-               stbsp__ddrenorm(ph, pl);
-               stbsp__ddmulthi(p2h, p2l, ph, stbsp__bot[e]);
-               stbsp__ddmultlos(p2h, p2l, stbsp__bot[e], pl);
-               ph = p2h;
-               pl = p2l;
-            }
-         }
-         if (et) {
-            stbsp__ddrenorm(ph, pl);
-            --et;
-            stbsp__ddmulthi(p2h, p2l, ph, stbsp__top[et]);
-            stbsp__ddmultlo(p2h, p2l, ph, pl, stbsp__top[et], stbsp__toperr[et]);
-            ph = p2h;
-            pl = p2l;
-         }
-      }
-   }
-   stbsp__ddrenorm(ph, pl);
-   *ohi = ph;
-   *olo = pl;
-}
-
-// given a float value, returns the significant bits in bits, and the position of the
-//   decimal point in decimal_pos.  +/-INF and NAN are specified by special values
-//   returned in the decimal_pos parameter.
-// frac_digits is absolute normally, but if you want from first significant digits (got %g and %e), or in 0x80000000
-static stbsp__int32 stbsp__real_to_str(char const **start, stbsp__uint32 *len, char *out, stbsp__int32 *decimal_pos, double value, stbsp__uint32 frac_digits)
-{
-   double d;
-   stbsp__int64 bits = 0;
-   stbsp__int32 expo, e, ng, tens;
-
-   d = value;
-   STBSP__COPYFP(bits, d);
-   expo = (stbsp__int32)((bits >> 52) & 2047);
-   ng = (stbsp__int32)((stbsp__uint64) bits >> 63);
-   if (ng)
-      d = -d;
-
-   if (expo == 2047) // is nan or inf?
-   {
-      *start = (bits & ((((stbsp__uint64)1) << 52) - 1)) ? "nanNAN" : "infINF";
-      *decimal_pos = STBSP__SPECIAL;
-      *len = 3;
-      return ng;
-   }
-
-   if (expo == 0) // is zero or denormal
-   {
-      if (((stbsp__uint64) bits << 1) == 0) // do zero
-      {
-         *decimal_pos = 1;
-         *start = out;
-         out[0] = '0';
-         *len = 1;
-         return ng;
-      }
-      // find the right expo for denormals
-      {
-         stbsp__int64 v = ((stbsp__uint64)1) << 51;
-         while ((bits & v) == 0) {
-            --expo;
-            v >>= 1;
-         }
-      }
-   }
-
-   // find the decimal exponent as well as the decimal bits of the value
-   {
-      double ph, pl;
-
-      // log10 estimate - very specifically tweaked to hit or undershoot by no more than 1 of log10 of all expos 1..2046
-      tens = expo - 1023;
-      tens = (tens < 0) ? ((tens * 617) / 2048) : (((tens * 1233) / 4096) + 1);
-
-      // move the significant bits into position and stick them into an int
-      stbsp__raise_to_power10(&ph, &pl, d, 18 - tens);
-
-      // get full as much precision from double-double as possible
-      stbsp__ddtoS64(bits, ph, pl);
-
-      // check if we undershot
-      if (((stbsp__uint64)bits) >= stbsp__tento19th)
-         ++tens;
-   }
-
-   // now do the rounding in integer land
-   frac_digits = (frac_digits & 0x80000000) ? ((frac_digits & 0x7ffffff) + 1) : (tens + frac_digits);
-   if ((frac_digits < 24)) {
-      stbsp__uint32 dg = 1;
-      if ((stbsp__uint64)bits >= stbsp__powten[9])
-         dg = 10;
-      while ((stbsp__uint64)bits >= stbsp__powten[dg]) {
-         ++dg;
-         if (dg == 20)
-            goto noround;
-      }
-      if (frac_digits < dg) {
-         stbsp__uint64 r;
-         // add 0.5 at the right position and round
-         e = dg - frac_digits;
-         // 1 <= e <= dg <= 19: a 20-digit value skips rounding.
-         r = stbsp__powten[e];
-         bits = bits + (r / 2);
-         if ((stbsp__uint64)bits >= stbsp__powten[dg])
-            ++tens;
-         bits /= r;
-      }
-   noround:;
-   }
-
-   // kill long trailing runs of zeros
-   if (bits) {
-      stbsp__uint32 n;
-      for (;;) {
-         if (bits <= 0xffffffff)
-            break;
-         if (bits % 1000)
-            goto donez;
-         bits /= 1000;
-      }
-      n = (stbsp__uint32)bits;
-      while ((n % 1000) == 0)
-         n /= 1000;
-      bits = n;
-   donez:;
-   }
-
-   // convert to string
-   out += STBSP__DIGIT_SPACE;
-   e = 0;
-   for (;;) {
-      stbsp__uint32 n;
-      char *o = out - 8;
-      // Every chunk below the leading one occupies eight digits. Pairs overwrite the zeros from the right.
-      if (bits >= 100000000)
-      {
-         n = (stbsp__uint32)(bits % 100000000);
-         bits /= 100000000;
-#if STBSP__WORD_BYTES == 8 && !defined(STB_SPRINTF_NOUNALIGNED)
-         stbsp__write64(o, 0x3030303030303030ULL);
+#if defined(__SIZEOF_INT128__)
+   __uint128_t const product = (__uint128_t)a * b;
+   *OutHigh = (stbsp__uint64)(product >> 64);
+   return (stbsp__uint64)product;
+#elif defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM64EC))
+   *OutHigh = __umulh(a, b);
+   return a * b;
+#elif defined(_MSC_VER) && defined(_M_X64)
+   return _umul128(a, b, OutHigh);
 #else
-         stbsp__fill_chars(o, '0', 8);
+   stbsp__uint64 const ll = (stbsp__uint64)(stbsp__uint32)a * (stbsp__uint32)b;
+   stbsp__uint64 const lh = (stbsp__uint32)a * (b >> 32);
+   stbsp__uint64 const hl = (a >> 32) * (stbsp__uint32)b;
+   stbsp__uint64 const hh = (a >> 32) * (b >> 32);
+   stbsp__uint64 const middle = (ll >> 32) + (stbsp__uint32)lh + (stbsp__uint32)hl;
+   *OutHigh = hh + (lh >> 32) + (hl >> 32) + (middle >> 32);
+   return (middle << 32) | (stbsp__uint32)ll;
 #endif
-      }
-      else
-      {
-         n = (stbsp__uint32)bits;
-         bits = 0;
-      }
-      while (n) {
-         out -= 2;
-         stbsp__write_digit_pair(out, n % 100);
-         n /= 100;
-         e += 2;
-      }
-      if (bits == 0) {
-         if ((e) && (out[0] == '0')) {
-            ++out;
-            --e;
-         }
-         break;
-      }
-      e += (stbsp__int32)(out - o);
-      out = o;
-   }
-
-   *decimal_pos = tens;
-   *start = out;
-   *len = e;
-   return ng;
 }
 
-#undef stbsp__ddmulthi
-#undef stbsp__ddrenorm
-#undef stbsp__ddmultlo
-#undef stbsp__ddmultlos
+// Both fixed-point logarithms give exact floors over the binary64 exponent range.
+static int stbsp__floor_q20(int value)
+{
+   return (int)(((stbsp__uint32)value ^ 0x80000000u) >> 20) - 2048;
+}
+
+static int stbsp__log2_pow10(int power)
+{
+   return stbsp__floor_q20(3483294 * power);
+}
+
+// With 10^power = N * 2^(binade+1), 1/2 <= N < 1, project x*N onto a
+// 64-bit grid. Preserve which side of each half-step it lies on, including ties.
+static stbsp__uint64 stbsp__scale_decimal(stbsp__uint64 x, int power, int binade, stbsp__uint64 half)
+{
+   stbsp__uint64 high, middle;
+   if ((unsigned)power <= 19)
+   {
+      stbsp__uint64 const exact = stbsp__powten[power] << (63 - binade);
+      middle = stbsp__mul128(x, exact, &high);
+      return high | (middle != 0);
+   }
+   else
+   {
+      // Powers -307..341 fit in 35 blocks. Doubling 10^r keeps shift in [1,61].
+      unsigned short const index = (unsigned short)(power + 323);
+      stbsp__uint64 const *block = stbsp__powers[index / 19];
+      int const r = index % 19;
+      int const shift = 1 + binade - stbsp__log2_pow10(power - r);
+      stbsp__uint64 const scale = stbsp__powten[r] << 1;
+      stbsp__uint64 const correction = block[2] >> (3 * r);
+      stbsp__uint64 top;
+      stbsp__uint64 const rem = stbsp__mul128(block[0], scale, &top);
+      stbsp__uint64 const factor = ((top << (64 - shift)) | (rem >> shift)) + (correction & 3);
+      stbsp__uint64 const mask = half - 1;
+      middle = stbsp__mul128(x, factor, &high);
+
+      // The low word can advance high by at most one. Only a half-step or
+      // the position immediately below it needs the rest of the product.
+      if ((high & mask) == 0 || (high & mask) == mask)
+      {
+         stbsp__uint64 bottom, add;
+         stbsp__uint64 const tail = stbsp__mul128(block[1], scale, &bottom);
+         stbsp__uint64 const lower = (bottom << (64 - shift)) | (tail >> shift);
+         stbsp__uint64 const adjustment = (block[2] >> 63) + ((correction >> 2) & 1);
+         stbsp__uint64 const low = (rem << (64 - shift)) + lower + adjustment;
+         stbsp__mul128(x, low, &add);
+         middle += add;
+         high += (middle < add);
+         // At an exact tie the multiplier's rounding error fits below middle.
+         high |= (middle != 0);
+      }
+      return high;
+   }
+}
+
+static stbsp__int32 stbsp__real_to_str(char const **OutStart, stbsp__uint32 *OutLen, char *Out, int *OutDecimalPos, double value, int precision)
+{
+   stbsp__uint64 x, half, scaled, whole, distance;
+   int exponent, power, binade, shift;
+   int const bNegative = stbsp__real_to_parts(&x, &exponent, value);
+   int const digits = precision < 0 && precision > -18 ? -precision : 18;
+   char *const end = Out + STBSP__DIGIT_SPACE;
+   if (exponent == 1024)
+   {
+      *OutStart = x ? "nanNAN" : "infINF";
+      *OutDecimalPos = STBSP__SPECIAL;
+      *OutLen = 3;
+      return bNegative;
+   }
+
+   // Normalize the magnitude to x * 2^(exponent-63), including subnormals.
+   x <<= 11;
+   if (exponent == -1023)
+   {
+      if (!x)
+      {
+         goto zero;
+      }
+      exponent = -1022;
+      while (!(x >> 63))
+      {
+         x <<= 1;
+         --exponent;
+      }
+   }
+   else
+   {
+      x |= 1ULL << 63;
+   }
+
+   // The leading binary bit gives a lower bound on the decimal decade.
+   // For %f, stop at the requested place even if that leaves no whole digits.
+   power = digits - 1 - stbsp__floor_q20(315653 * exponent);
+   if (precision >= 0 && precision < power)
+   {
+      power = precision;
+   }
+   binade = stbsp__log2_pow10(power);
+   shift = 61 - exponent - binade;
+   if (shift > 63)
+   {
+      goto zero;
+   }
+
+   // One unit of value * 10^power spans two half-steps. Shift in two
+   // stages because the unit itself can be 2^64 for small fixed values.
+   half = 1ULL << shift;
+   scaled = stbsp__scale_decimal(x, power, binade, half);
+   whole = (scaled >> shift) >> 1;
+   if (whole >= stbsp__powten[digits])
+   {
+      // Crossing a decade requires rounding the original position to tens.
+      // Rounding twice would turn 14.75 into 20 at one significant digit.
+      whole /= 10;
+      half *= 10;
+      --power;
+   }
+   distance = scaled - 2 * (whole * half);
+   if (distance > half || (distance == half && (whole & 1)))
+   {
+      ++whole;
+   }
+   if (!whole)
+   {
+      goto zero;
+   }
+
+   *OutStart = stbsp__write_decimal(end, whole);
+   *OutLen = (stbsp__uint32)(end - *OutStart);
+   *OutDecimalPos = (int)*OutLen - power;
+   return bNegative;
+
+zero:
+   *OutStart = "0";
+   *OutLen = 1;
+   *OutDecimalPos = 1;
+   return bNegative;
+}
+
 #undef STBSP__SPECIAL
 #undef STBSP__DIGIT_SPACE
-#undef STBSP__COPYFP
 
 #endif // STB_SPRINTF_NOFLOAT
 

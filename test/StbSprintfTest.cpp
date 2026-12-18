@@ -540,6 +540,27 @@ void TestIntegers(TestCases &Tests)
 
 void TestRounding(TestCases &Tests)
 {
+    Tests.Expect("0|-0|1", "%.0f|%.0f|%.0f", 0x1.fffffffffffffp-2, -0.5, 0x1.0000000000001p-1);
+    Tests.Expect("-2|-4|1.2|1.8", "%.0f|%.0f|%.1f|%.1f", -2.5, -3.5, 1.25, 1.75);
+    Tests.Expect("0.0|0.1|0.1", "%.1f|%.1f|%.1f", 0x1.9999999999999p-5, 0.05, 0.149);
+    Tests.Expect("2.67|0.3|-0.00", "%.2f|%.1f|%.2f", 2.675, 0.35, -0.0049);
+
+    // At 10^19 the multiplier is exact, but the product can lie just above a tie.
+    Tests.Expect("0.0000009536743164062|0.0625000000000001527", "%.19f|%.19f", 0x1p-20, 0x1.000000000000bp-4);
+    Tests.Expect("1.100000000000000090000", "%.21f", 1.1);
+    Tests.Expect("1e+01|2e+01|2e+01", "%.0e|%.0e|%.0e", 14.75, 15.0, 25.0);
+    Tests.Expect("1e+03|1.00e+03|0.0001|0.000100", "%.3g|%#.3g|%.3g|%#.3g", 999.5, 999.5, 9.9996e-5, 9.9996e-5);
+    Tests.Expect("1,000.00|10,000,000,000,000,000", "%'.2f|%'.0f", 999.999, 1e16);
+    Tests.Expect("4.94065645841246544e-324|2e+308", "%.17e|%.1g", 0x1p-1074, std::numeric_limits<double>::max());
+    for (int Digits = 1; Digits <= 18; ++Digits)
+    {
+        for (double Value : { 0x1p-1074, 0x1.ffffffffffffep-1023, 0x1p-1022, 5e-7, 0.1, 0x1p89,
+                              std::numeric_limits<double>::max() })
+        {
+            Tests.Compare("%.*e|%.*g", Digits - 1, Value, Digits, Value);
+        }
+    }
+
     // The transition to scientific notation in %g depends on the rounded exponent.
     constexpr double Fraction = 2.0 / 3.0;
     for (double Value : { 2.0 / 30000, 2.0 / 3000, 2.0 / 300, 2.0 / 30, 6 + Fraction, 66 + Fraction,
@@ -605,7 +626,7 @@ void TestStbExamples(TestCases &Tests)
     Tests.Expect("0.0       ", "%-10.1f", 0.0);
     Tests.Expect("0.000001", "%f", 9.09834e-07);
     Tests.Known("decimal digits", "38685626227668133590597632.0", "38685626227668133600000000.0", "%.1f", 0x1p85);
-    Tests.Known("decimal digits", "0.000000499999999999999977", "0.000000499999999999999978", "%.24f", 5e-7);
+    Tests.Expect("0.000000499999999999999977", "%.24f", 5e-7);
     Tests.Expect("0.000000000000000020000000", "%.24f", 2e-17);
     Tests.Expect("0.0000000100 100000000", "%.10f %.0f", 1e-8, 1e8);
     Tests.Expect("100056789.0", "%.1f", 100056789.0);
@@ -733,6 +754,8 @@ void TestIssueCases(TestCases &Tests)
         Tests.Compare("%.7e|%.8e|%.9e|%.16e", 1.0078125, 1.00390625, 1.001953125, 1.0000152587890625);
         Tests.Compare("%.7f|%.8f|%.9f|%.16f", 1.0078125, 1.00390625, 1.001953125, 1.0000152587890625);
         Tests.Expect("12,345,678.00390625", "%'.8f", 12345678.00390625);
+        Tests.Expect("18,446,744,073,709,551,615|10,000,000,000,000,001", "%'llu|%'llu",
+                     18446744073709551615ULL, 10000000000000001ULL);
         stbsp_set_separators('_', ',');
         Tests.Expect("1_000_000,00 10_000_000,00 100_000_000,00", "%'.2f %'.2f %'.2f", 1e6, 1e7, 1e8);
         for (int Offset = 0; Offset < 8; ++Offset)
