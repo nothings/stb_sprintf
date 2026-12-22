@@ -240,7 +240,7 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 
 #ifndef STB_SPRINTF_NOFLOAT
 // Leave room before the digits for separators and a decimal point.
-// The converter writes backwards from here in eight-digit chunks.
+// The converter writes digits backwards from here.
 #define STBSP__DIGIT_SPACE 32
 // Nonnegative precision counts decimal places; negative precision requests -precision significant digits.
 static stbsp__int32 stbsp__real_to_str(char const **OutStart, stbsp__uint32 *OutLen, char *Out, int *OutDecimalPos, double value, int precision);
@@ -306,8 +306,11 @@ static char const *stbsp__parse_number(char const *src, int *OutValue)
 
 static void stbsp__lead_sign(stbsp__uint32 fl, char *Out)
 {
-   Out[0] = (char)((fl & (STBSP__NEGATIVE | STBSP__LEADINGSPACE | STBSP__LEADINGPLUS)) != 0);
-   Out[1] = (fl & STBSP__NEGATIVE) ? '-' : (fl & STBSP__LEADINGPLUS) ? '+' : ' ';
+   if (fl & (STBSP__NEGATIVE | STBSP__LEADINGPLUS | STBSP__LEADINGSPACE))
+   {
+      Out[0] = 1;
+      Out[1] = (fl & STBSP__NEGATIVE) ? '-' : (fl & STBSP__LEADINGPLUS) ? '+' : ' ';
+   }
 }
 
 #if defined(_MSC_VER) && !defined(__SIZEOF_INT128__) && (defined(_M_X64) || defined(_M_ARM64) || defined(_M_ARM64EC))
@@ -366,20 +369,6 @@ static int stbsp__is_scan_aligned(char const *src, char const *dest, stbsp__uint
    STBSP__NOTUSED(dest);
 #endif
    return (address & (width - 1)) == 0;
-}
-#endif
-
-#if !defined(STBSP__BYTE_SCAN) || STBSP__WORD_BYTES == 4
-static void stbsp__write32(char *Out, stbsp__uint32 value)
-{
-   stbsp__copy_fixed(Out, &value, sizeof(value));
-}
-#endif
-
-#if STBSP__WORD_BYTES == 8
-static void stbsp__write64(char *Out, stbsp__uint64 value)
-{
-   stbsp__copy_fixed(Out, &value, sizeof(value));
 }
 #endif
 
@@ -448,7 +437,7 @@ static STBSP__INLINE char *stbsp__copy_bytes(char *Out, char const *src, stbsp__
 #endif
 }
 
-// Prefixes, suffixes and fill tails fit in seven bytes. Count down to avoid a memcpy call.
+// Count down to avoid a memcpy call for short prefixes, suffixes and fill tails.
 static STBSP__INLINE void stbsp__copy_tail(char *Out, char const *src, stbsp__uint32 count)
 {
    STBSP__NO_UNROLL_LOOP_START
@@ -466,22 +455,22 @@ static STBSP__NOINLINE char *stbsp__fill_pattern(char *Out, stbsp__uint32 patter
    stbsp__uint32 const tail = count & (STBSP__WORD_BYTES - 1);
    stbsp__uint32 words = count / STBSP__WORD_BYTES;
 #if STBSP__WORD_BYTES == 8
-   stbsp__uint64 const pair = ((stbsp__uint64)pattern << 32) | pattern;
-   char const *const bytes = (char const *)&pair;
+   stbsp__uint64 const word = ((stbsp__uint64)pattern << 32) | pattern;
 #else
-   char const *const bytes = (char const *)&pattern;
+   stbsp__uint32 const word = pattern;
 #endif
    while (words)
    {
-#if STBSP__WORD_BYTES == 8
-      stbsp__write64(Out, pair);
-#else
-      stbsp__write32(Out, pattern);
-#endif
+      stbsp__copy_fixed(Out, &word, sizeof(word));
       Out += STBSP__WORD_BYTES;
       --words;
    }
-   stbsp__copy_tail(Out, bytes, tail);
+   if (tail >= 4)
+   {
+      stbsp__copy_fixed(Out, &pattern, sizeof(pattern));
+      Out += 4;
+   }
+   stbsp__copy_tail(Out, (char const *)&pattern, tail & 3);
    return end;
 }
 
@@ -514,41 +503,28 @@ static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint
    return stbsp__fill_pattern(Out, pattern, count);
 }
 
-// Write backwards in eight-digit blocks, leaving the leading block unpadded.
-static char *stbsp__write_decimal(char *OutEnd, stbsp__uint64 value)
+// Each full group takes two digit pairs, including any zeros between groups.
+static STBSP__INLINE char *stbsp__write_decimal(char *OutEnd, stbsp__uint64 value)
 {
-   for (;;)
+   stbsp__uint32 n;
+   while (value >= 10000)
    {
-      char *const block = OutEnd - 8;
-      stbsp__uint32 n, pair;
-      if (value >= 100000000)
-      {
-         n = (stbsp__uint32)(value % 100000000);
-         value /= 100000000;
-#if STBSP__WORD_BYTES == 8 && !defined(STB_SPRINTF_NOUNALIGNED)
-         stbsp__write64(block, 0x3030303030303030ULL);
-#else
-         stbsp__fill_chars(block, '0', 8);
-#endif
-      }
-      else
-      {
-         n = (stbsp__uint32)value;
-         value = 0;
-      }
-      do
-      {
-         OutEnd -= 2;
-         pair = n % 100;
-         stbsp__write_digit_pair(OutEnd, pair);
-         n /= 100;
-      } while (n);
-      if (!value)
-      {
-         return OutEnd + (pair < 10);
-      }
-      OutEnd = block;
+      n = (stbsp__uint32)(value % 10000);
+      value /= 10000;
+      OutEnd -= 4;
+      stbsp__write_digit_pair(OutEnd, n / 100);
+      stbsp__write_digit_pair(OutEnd + 2, n % 100);
    }
+   n = (stbsp__uint32)value;
+   if (n >= 100)
+   {
+      OutEnd -= 2;
+      stbsp__write_digit_pair(OutEnd, n % 100);
+      n /= 100;
+   }
+   OutEnd -= 2;
+   stbsp__write_digit_pair(OutEnd, n);
+   return OutEnd + (n < 10);
 }
 
 // The integer part includes any implied zeros following the stored digits.
@@ -722,7 +698,7 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
       }
       if (bLiteral)
       {
-         stbsp__write32(Out, word);
+         stbsp__copy_fixed(Out, &word, sizeof(word));
          Out += 4;
       }
       src += 4;
@@ -1168,114 +1144,92 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          cs = 1 + (3 << 24);
          goto scopy;
 
-      case 'G': // float
-      case 'g': // float
-         h = (f[0] == 'G') ? hexu : hex;
+      case 'G':
+      case 'g':
+      case 'E':
+      case 'e':
          fv = va_arg(va, double);
-         if (pr < 0)
-         {
-            pr = 6;
-         }
-         else if (pr == 0)
-         {
-            pr = 1;
-         }
-         if (stbsp__real_to_str(&sn, &l, num, &dp, fv, -pr))
-         {
-            fl |= STBSP__NEGATIVE;
-         }
-
-         // Choose the notation using the rounded exponent and the requested precision.
-         n = pr;
-         if (!(fl & STBSP__LEADING_0X))
-         {
-            while (l > 1 && sn[l - 1] == '0')
-            {
-               --l;
-            }
-            pr = (stbsp__int32)l;
-         }
-         if (dp <= -4 || dp > (stbsp__int32)n)
-         {
-            --pr;
-            goto doexpfromg;
-         }
-         pr = pr > dp ? pr - dp : 0;
-         goto dofloatfromg;
-
-      case 'E': // float
-      case 'e': // float
-         h = (f[0] == 'E') ? hexu : hex;
-         fv = va_arg(va, double);
-         if (pr < 0)
-         {
-            pr = 6;
-         }
-         if (stbsp__real_to_str(&sn, &l, num, &dp, fv, -1 - pr))
-         {
-            fl |= STBSP__NEGATIVE;
-         }
-      doexpfromg:
-         stbsp__lead_sign(fl, lead);
-         if (dp == STBSP__SPECIAL) {
-            goto flt_special;
-         }
-         if (l - 1 > (stbsp__uint32)pr)
-         {
-            l = pr + 1;
-         }
-         tz = pr - (l - 1);
-         s = (char *)sn;
-         if (pr || (fl & STBSP__LEADING_0X))
-         {
-            --s;
-            s[0] = s[1];
-            s[1] = stbsp__period;
-            ++l;
-         }
-         pr = 0;
-#ifdef STB_SPRINTF_MSVC_MODE
-         stbsp__write_exponent(tail, h[14], dp - 1, 3);
-#else
-         stbsp__write_exponent(tail, h[14], dp - 1, 2);
-#endif
-         cs = 1 + (3 << 24); // how many tens
-         goto scopy;
-
-      case 'F': // float
-      case 'f': // float
+         goto decimal;
+      case 'F':
+      case 'f':
          fv = va_arg(va, double);
       doafloat:
-         // do kilos
-         if (fl & STBSP__METRIC_SUFFIX) {
-            double divisor;
-            divisor = 1000.0f;
-            if (fl & STBSP__METRIC_1024)
-               divisor = 1024.0;
-            while (fl < 0x4000000) {
-               if ((fv < divisor) && (fv > -divisor))
-                  break;
+         if (fl & STBSP__METRIC_SUFFIX)
+         {
+            double const divisor = (fl & STBSP__METRIC_1024) ? 1024.0 : 1000.0;
+            while (fl < 0x4000000 && (fv >= divisor || fv <= -divisor))
+            {
                fv /= divisor;
                fl += 0x1000000;
             }
          }
-         if (pr < 0)
+      decimal:
          {
-            pr = 6;
-         }
-         if (stbsp__real_to_str(&sn, &l, num, &dp, fv, pr))
-         {
-            fl |= STBSP__NEGATIVE;
-         }
-      dofloatfromg:
-         stbsp__lead_sign(fl, lead);
-         if (dp == STBSP__SPECIAL) {
-         flt_special:
-            fl &= ~STBSP__LEADINGZERO;
-            s = (char *)sn + ((f[0] >= 'A' && f[0] <= 'Z') ? l : 0);
-            cs = 0;
-            pr = 0;
-            goto scopy;
+            int const bGeneral = f[0] == 'g' || f[0] == 'G';
+            int bScientific = f[0] == 'e' || f[0] == 'E';
+            int precision;
+            if (pr < 0)
+            {
+               pr = 6;
+            }
+            else if (bGeneral && !pr)
+            {
+               pr = 1;
+            }
+            // %g counts significant digits, %e excludes its first digit, %f counts places.
+            precision = bGeneral ? -pr : (bScientific ? -1 - pr : pr);
+            if (stbsp__real_to_str(&sn, &l, num, &dp, fv, precision))
+            {
+               fl |= STBSP__NEGATIVE;
+            }
+            stbsp__lead_sign(fl, lead);
+            if (dp == STBSP__SPECIAL)
+            {
+               fl &= ~STBSP__LEADINGZERO;
+               s = (char *)sn + ((f[0] >= 'A' && f[0] <= 'Z') ? l : 0);
+               cs = 0;
+               pr = 0;
+               goto scopy;
+            }
+            if (bGeneral)
+            {
+               // Select the notation from the rounded exponent and the requested precision.
+               bScientific = dp <= -4 || dp > pr;
+               if (!(fl & STBSP__LEADING_0X))
+               {
+                  while (l > 1 && sn[l - 1] == '0')
+                  {
+                     --l;
+                  }
+                  pr = (int)l;
+               }
+               pr = bScientific ? pr - 1 : (pr > dp ? pr - dp : 0);
+            }
+            if (bScientific)
+            {
+               char const marker = (f[0] == 'G' || f[0] == 'E') ? 'E' : 'e';
+               if (l - 1 > (stbsp__uint32)pr)
+               {
+                  l = pr + 1;
+               }
+               tz = pr - (l - 1);
+               s = (char *)sn;
+               if (pr || (fl & STBSP__LEADING_0X))
+               {
+                  --s;
+                  s[0] = s[1];
+                  s[1] = stbsp__period;
+                  ++l;
+               }
+               pr = 0;
+#ifdef STB_SPRINTF_MSVC_MODE
+               stbsp__write_exponent(tail, marker, dp - 1, 3);
+#else
+               stbsp__write_exponent(tail, marker, dp - 1, 2);
+#endif
+               cs = 1 + (3 << 24);
+               goto scopy;
+            }
          }
          {
             // Keep the fractional digits in place and make room on their left.
@@ -1334,31 +1288,24 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             l += n + zero_run;
          }
 
-         // handle k,m,g,t
-         if (fl & STBSP__METRIC_SUFFIX) {
-            char idx;
-            idx = 1;
-            if (fl & STBSP__METRIC_NOSPACE)
-               idx = 0;
-            tail[0] = idx;
+         if (fl & STBSP__METRIC_SUFFIX)
+         {
+            unsigned const scale = fl >> 24;
+            unsigned count = (fl & STBSP__METRIC_NOSPACE) ? 0 : 1;
             tail[1] = ' ';
+            if (scale)
             {
-               if (fl >> 24) { // SI kilo is 'k', JEDEC and SI kibits are 'K'.
-                  if (fl & STBSP__METRIC_1024)
-                     tail[idx + 1] = "_KMGT"[fl >> 24];
-                  else
-                     tail[idx + 1] = "_kMGT"[fl >> 24];
-                  idx++;
-                  // If printing kibits and not in jedec, add the 'i'.
-                  if (fl & STBSP__METRIC_1024 && !(fl & STBSP__METRIC_JEDEC)) {
-                     tail[idx + 1] = 'i';
-                     idx++;
-                  }
-                  tail[0] = idx;
+               char const *const units = (fl & STBSP__METRIC_1024) ? "_KMGT" : "_kMGT";
+               ++count;
+               tail[count] = units[scale];
+               if ((fl & STBSP__METRIC_1024) && !(fl & STBSP__METRIC_JEDEC))
+               {
+                  ++count;
+                  tail[count] = 'i';
                }
             }
-         };
-
+            tail[0] = (char)count;
+         }
          goto scopy;
 #endif
 
@@ -1499,13 +1446,19 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             s = num;
          }
          stbsp__lead_sign(fl, lead);
-         fl &= ~(pr >= 0 ? STBSP__LEADINGZERO : 0);
-         l = (pr == 0 && l == 1 && s[0] == '0') ? 0 : l;
-         cs = l + (3 << 24);
          if (pr < 0)
          {
             pr = 0;
          }
+         else
+         {
+            fl &= ~STBSP__LEADINGZERO;
+            if (!pr && !n64)
+            {
+               l = 0;
+            }
+         }
+         cs = l + (3 << 24);
 
       scopy:
          if ((fw | pr | lead[0]) == 0)
@@ -1677,16 +1630,13 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
 #endif
 
-         if (fl & STBSP__LEFTJUST)
+         while (fw > 0)
          {
-            while (fw > 0)
-            {
-               stbsp__int32 i;
-               stbsp__cb_buf_clamp(i, fw);
-               fw -= i;
-               bf = stbsp__fill_chars(bf, ' ', i);
-               stbsp__chk_cb_buf(1);
-            }
+            stbsp__int32 i;
+            stbsp__cb_buf_clamp(i, fw);
+            fw -= i;
+            bf = stbsp__fill_chars(bf, ' ', i);
+            stbsp__chk_cb_buf(1);
          }
          break;
 

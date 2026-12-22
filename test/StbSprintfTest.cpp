@@ -748,6 +748,13 @@ void TestIssueCases(TestCases &Tests)
         Tests.Compare("%+030.2f|%-28.20f|%#.0f", 1e20, 0x1p-20, 1e18);
         Tests.Expect("0x1.fffffffffffffp+1023", "%.13a", Largest);
         Tests.Expect("1.25000e+00", "%.5e", 1.25);
+        Tests.Expect("1e+01|1.00E+03|1E+04|10000.", "%.0g|%#.3G|%.0E|%#.0f", 9.75, 999.75, 9999.75, 9999.75);
+        Tests.Compare("%+.0d|%.0u|%05.0d|%+05d", 0, 0u, 0, 0);
+        unsigned long long const Boundaries[] = { 10000ULL, 100000000ULL, 1000000000000ULL, 10000000000000000ULL };
+        for (unsigned long long const Power : Boundaries)
+        {
+            Tests.Compare("%llu|%llu|%llu|%+lld|%020llu", Power - 1, Power, Power + 1, -static_cast<long long>(Power), Power + 93);
+        }
         Tests.Compare("%.0f|%.0f|%.0f|%.0f", 7654321.0, 87654321.0, 987654321.0, 1234567890123456.0);
         Tests.Compare("%.0f|%.0f|%.0f|%.0f", 100123456.0, 100001234.0, 100000001.0, 10000000000000002.0);
         Tests.Expect("1.0000000000000002e+16", "%.16e", 10000000000000002.0);
