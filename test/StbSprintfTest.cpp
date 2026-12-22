@@ -988,6 +988,22 @@ void TestIssueCases(TestCases &Tests)
             Pattern[End] = '\0';
             Tests.Expect(std::string(End, 'a'), Pattern);
         }
+
+        // A precision can end on either byte of a pair, with no terminator in the field.
+        alignas(16) char Field[32];
+        std::memset(Field, 0xff, sizeof(Field));
+        for (int Limit = 0; Limit <= 32; ++Limit)
+        {
+            Tests.Expect(std::string(Field, Limit), "%.*s", Limit, Field);
+        }
+        for (int End = 0; End < 16; ++End)
+        {
+            Field[End] = '\0';
+            Field[End + 1] = '%';
+            Tests.Expect(std::string(Field, End), "%.*s", 32, Field);
+            Tests.Expect(std::string(Field, End), Field);
+            Field[End] = static_cast<char>(0xff);
+        }
 #ifndef STB_SPRINTF_NOUNALIGNED
         // The literal is word-aligned and the callback has exactly four bytes left.
         alignas(8) const char Boundary[] = "xxxxxx%sABCDEFGH";

@@ -590,50 +590,76 @@ static void stbsp__write_exponent(char *Out, char marker, int exponent, unsigned
 #include <emmintrin.h>
 typedef __m128i StbspBlock;
 typedef unsigned StbspMask;
-#define STBSP__SSE2
-
-static STBSP__INLINE StbspMask stbsp__stops(StbspBlock bytes, int bLiteral)
-{
-   __m128i matches = _mm_cmpeq_epi8(bytes, _mm_setzero_si128());
-   if (bLiteral)
-   {
-      matches = _mm_or_si128(matches, _mm_cmpeq_epi8(bytes, _mm_set1_epi8('%')));
-   }
-   return (unsigned)_mm_movemask_epi8(matches);
-}
-
-static STBSP__INLINE StbspMask stbsp__stops32(stbsp__uint32 word, int bLiteral)
-{
-   return stbsp__stops(_mm_cvtsi32_si128((int)word), bLiteral) & 15;
-}
-
-static STBSP__INLINE unsigned stbsp__first_stop(StbspMask hits)
-{
+#define STBSP__STOP_BITS 1
+#elif (defined(_M_ARM64) && !defined(__clang__)) || \
+      (defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__))
 #if defined(_MSC_VER) && !defined(__clang__)
-   unsigned long bit;
-   _BitScanForward(&bit, hits);
-   return bit & 15;
+#include <arm64_neon.h>
 #else
-   return (unsigned)__builtin_ctz(hits);
+#include <arm_neon.h>
 #endif
-}
+typedef uint8x16_t StbspBlock;
+typedef stbsp__uint64 StbspMask;
+#define STBSP__STOP_BITS 4
 #else
 typedef stbsp__uint64 StbspBlock;
 typedef stbsp__uint64 StbspMask;
+#endif
 
 static STBSP__INLINE StbspMask stbsp__stops(StbspBlock bytes, int bLiteral)
 {
+#if !defined(STBSP__STOP_BITS)
    StbspMask matches = bytes - 0x0101010101010101ULL;
    if (bLiteral)
    {
       matches |= (bytes ^ 0x2525252525252525ULL) - 0x0101010101010101ULL;
    }
    return matches & ~bytes & 0x8080808080808080ULL;
+#elif STBSP__STOP_BITS == 1
+   __m128i matches = _mm_cmpeq_epi8(bytes, _mm_setzero_si128());
+   if (bLiteral)
+   {
+      matches = _mm_or_si128(matches, _mm_cmpeq_epi8(bytes, _mm_set1_epi8('%')));
+   }
+   return (unsigned)_mm_movemask_epi8(matches);
+#else
+   uint8x16_t matches = vceqq_u8(bytes, vdupq_n_u8(0));
+   if (bLiteral)
+   {
+      matches = vorrq_u8(matches, vceqq_u8(bytes, vdupq_n_u8('%')));
+   }
+   // Narrow adjacent byte flags to a pair of nibbles in input order.
+   return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(matches), 4)), 0);
+#endif
 }
 
-static STBSP__INLINE StbspMask stbsp__stops32(stbsp__uint32 word, int bLiteral)
+// Ignore the lanes above a four- or eight-byte prefix.
+static STBSP__INLINE StbspMask stbsp__short_stops(stbsp__uint64 word, unsigned width, int bLiteral)
 {
+#ifndef STBSP__STOP_BITS
+   STBSP__NOTUSED(width);
    return (stbsp__uint32)stbsp__stops(word, bLiteral);
+#else
+#if STBSP__STOP_BITS == 1
+   StbspBlock const bytes = _mm_cvtsi64_si128((stbsp__int64)word);
+#else
+   StbspBlock const bytes = vreinterpretq_u8_u64(vdupq_n_u64(word));
+#endif
+   StbspMask const mask = (StbspMask)((1ULL << (width * STBSP__STOP_BITS)) - 1);
+   return stbsp__stops(bytes, bLiteral) & mask;
+#endif
+}
+
+#ifdef STBSP__STOP_BITS
+static STBSP__INLINE unsigned stbsp__first_stop(StbspMask hits)
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+   unsigned long bit;
+   _BitScanForward64(&bit, hits);
+   return (bit / STBSP__STOP_BITS) & 15;
+#else
+   return (unsigned)__builtin_ctzll(hits) / STBSP__STOP_BITS;
+#endif
 }
 #endif
 
@@ -672,13 +698,13 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
       {
          break;
       }
-#ifdef STBSP__SSE2
+#ifdef STBSP__STOP_BITS
       // An aligned pair gets a short literal to the vector boundary in one copy.
       if (bLiteral && stbsp__is_scan_aligned(src, Out, 8) && available >= 8)
       {
          stbsp__uint64 pair;
          stbsp__copy_fixed(&pair, src, sizeof(pair));
-         hits = stbsp__stops(_mm_cvtsi64_si128((stbsp__int64)pair), 1) & 255;
+         hits = stbsp__short_stops(pair, 8, 1);
          if (hits)
          {
             goto found;
@@ -687,11 +713,15 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
          Out += 8;
          src += 8;
          available -= 8;
+         if (!*src)
+         {
+            break;
+         }
          continue;
       }
 #endif
       stbsp__copy_fixed(&word, src, sizeof(word));
-      hits = stbsp__stops32(word, bLiteral);
+      hits = stbsp__short_stops(word, 4, bLiteral);
       if (hits)
       {
          goto found;
@@ -703,6 +733,10 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
       }
       src += 4;
       available -= 4;
+      if (bLiteral && !*src)
+      {
+         break;
+      }
    }
    if (!bLiteral)
    {
@@ -715,11 +749,7 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
    return src;
 
 found:
-#ifdef STBSP__SSE2
-   if (hits & 1)
-   {
-      return src;
-   }
+#ifdef STBSP__STOP_BITS
    {
       unsigned const count = stbsp__first_stop(hits);
       if (bLiteral)
@@ -743,7 +773,7 @@ found:
 #endif
 }
 
-#undef STBSP__SSE2
+#undef STBSP__STOP_BITS
 #endif
 
 static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
