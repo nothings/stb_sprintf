@@ -330,24 +330,14 @@ static void stbsp__lead_sign(stbsp__uint32 fl, char *Out)
 #include <string.h>
 #pragma intrinsic(memcpy)
 #define stbsp__copy_fixed memcpy
-#endif
-
-#ifdef stbsp__copy_fixed
-#define stbsp__copy4(Out, Src) stbsp__copy_fixed((Out), (Src), 4)
-#define stbsp__copy8(Out, Src) stbsp__copy_fixed((Out), (Src), 8)
 #else
-static void stbsp__copy4(char *Out, char const *src)
+static void stbsp__copy_fixed(void *Out, void const *src, size_t count)
 {
-   Out[0] = src[0];
-   Out[1] = src[1];
-   Out[2] = src[2];
-   Out[3] = src[3];
-}
-
-static void stbsp__copy8(void *Out, void const *src)
-{
-   stbsp__copy4((char *)Out, (char const *)src);
-   stbsp__copy4((char *)Out + 4, (char const *)src + 4);
+   size_t i;
+   for (i = 0; i < count; ++i)
+   {
+      ((char *)Out)[i] = ((char const *)src)[i];
+   }
 }
 #endif
 
@@ -377,26 +367,19 @@ static int stbsp__is_scan_aligned(char const *src, char const *dest, stbsp__uint
 #endif
    return (address & (width - 1)) == 0;
 }
-
-static stbsp__uint32 stbsp__read32(char const *src)
-{
-   stbsp__uint32 value;
-   stbsp__copy4((char *)&value, src);
-   return value;
-}
 #endif
 
 #if !defined(STBSP__BYTE_SCAN) || STBSP__WORD_BYTES == 4
 static void stbsp__write32(char *Out, stbsp__uint32 value)
 {
-   stbsp__copy4(Out, (char const *)&value);
+   stbsp__copy_fixed(Out, &value, sizeof(value));
 }
 #endif
 
 #if STBSP__WORD_BYTES == 8
 static void stbsp__write64(char *Out, stbsp__uint64 value)
 {
-   stbsp__copy8(Out, &value);
+   stbsp__copy_fixed(Out, &value, sizeof(value));
 }
 #endif
 
@@ -438,13 +421,13 @@ static STBSP__INLINE char *stbsp__copy_bytes(char *Out, char const *src, stbsp__
    }
    if (count >= 8)
    {
-      stbsp__copy8(Out, src);
-      stbsp__copy8(Out + count - 8, src + count - 8);
+      stbsp__copy_fixed(Out, src, 8);
+      stbsp__copy_fixed(Out + count - 8, src + count - 8, 8);
    }
    else if (count >= 4)
    {
-      stbsp__copy4(Out, src);
-      stbsp__copy4(Out + count - 4, src + count - 4);
+      stbsp__copy_fixed(Out, src, 4);
+      stbsp__copy_fixed(Out + count - 4, src + count - 4, 4);
    }
    else if (count)
    {
@@ -625,8 +608,6 @@ static void stbsp__write_exponent(char *Out, char marker, int exponent, unsigned
 }
 #endif
 
-#undef stbsp__copy4
-
 #ifndef STBSP__BYTE_SCAN
 #if STBSP__WORD_BYTES == 8 && defined(stbsp__copy_fixed) && !defined(_M_ARM64EC) && \
    (defined(__SSE2__) || (defined(_M_X64) && !defined(__clang__)))
@@ -660,8 +641,6 @@ static STBSP__INLINE unsigned stbsp__first_stop(StbspMask hits)
    return (unsigned)__builtin_ctz(hits);
 #endif
 }
-
-#define stbsp__copy_block(Out, Src) stbsp__copy_fixed((Out), (Src), sizeof(StbspBlock))
 #else
 typedef stbsp__uint64 StbspBlock;
 typedef stbsp__uint64 StbspMask;
@@ -680,8 +659,6 @@ static STBSP__INLINE StbspMask stbsp__stops32(stbsp__uint32 word, int bLiteral)
 {
    return (stbsp__uint32)stbsp__stops(word, bLiteral);
 }
-
-#define stbsp__copy_block stbsp__copy8
 #endif
 
 // Start on a four-byte boundary. Literal scans copy up to '%' or NUL; %s scans
@@ -699,7 +676,7 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
          while (available >= width)
          {
             StbspBlock bytes;
-            stbsp__copy_block(&bytes, src);
+            stbsp__copy_fixed(&bytes, src, sizeof(bytes));
             hits = stbsp__stops(bytes, bLiteral);
             if (hits)
             {
@@ -707,7 +684,7 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
             }
             if (bLiteral)
             {
-               stbsp__copy_block(Out, &bytes);
+               stbsp__copy_fixed(Out, &bytes, sizeof(bytes));
                Out += width;
             }
             src += width;
@@ -724,20 +701,20 @@ static STBSP__INLINE char const *stbsp__scan_words(char *Out, char const *src, s
       if (bLiteral && stbsp__is_scan_aligned(src, Out, 8) && available >= 8)
       {
          stbsp__uint64 pair;
-         stbsp__copy8(&pair, src);
+         stbsp__copy_fixed(&pair, src, sizeof(pair));
          hits = stbsp__stops(_mm_cvtsi64_si128((stbsp__int64)pair), 1) & 255;
          if (hits)
          {
             goto found;
          }
-         stbsp__copy8(Out, &pair);
+         stbsp__copy_fixed(Out, &pair, sizeof(pair));
          Out += 8;
          src += 8;
          available -= 8;
          continue;
       }
 #endif
-      word = stbsp__read32(src);
+      stbsp__copy_fixed(&word, src, sizeof(word));
       hits = stbsp__stops32(word, bLiteral);
       if (hits)
       {
@@ -790,7 +767,6 @@ found:
 #endif
 }
 
-#undef stbsp__copy_block
 #undef STBSP__SSE2
 #endif
 
@@ -1848,7 +1824,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintf)(char * STBSP__RESTRICT buf, 
 static stbsp__int32 stbsp__real_to_parts(stbsp__uint64 *OutFraction, int *OutExponent, double value)
 {
    stbsp__uint64 bits;
-   stbsp__copy8(&bits, &value);
+   stbsp__copy_fixed(&bits, &value, sizeof(bits));
    *OutFraction = bits & ((1ULL << 52) - 1);
    *OutExponent = (int)((bits >> 52) & 2047) - 1023;
    return (int)(bits >> 63);
@@ -2077,7 +2053,6 @@ zero:
 
 // clean up
 #undef STBSP__WORD_BYTES
-#undef stbsp__copy8
 #undef stbsp__copy_fixed
 #undef stbsp__uint32
 #undef stbsp__int32
