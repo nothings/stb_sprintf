@@ -257,19 +257,22 @@ STBSP__PUBLICDEF void STB_SPRINTF_DECORATE(set_separators)(char pcomma, char ppe
    stbsp__comma = pcomma;
 }
 
-#define STBSP__LEFTJUST 1
-#define STBSP__LEADINGPLUS 2
-#define STBSP__LEADINGSPACE 4
-#define STBSP__LEADING_0X 8
-#define STBSP__LEADINGZERO 16
-#define STBSP__INTMAX 32
-#define STBSP__TRIPLET_COMMA 64
-#define STBSP__NEGATIVE 128
-#define STBSP__HALFWIDTH 256
-#define STBSP__METRIC_SUFFIX 512
-#define STBSP__METRIC_1024 (STBSP__METRIC_SUFFIX << 1)
-#define STBSP__METRIC_JEDEC (STBSP__METRIC_1024 << 1)
-#define STBSP__METRIC_NOSPACE 4096
+enum
+{
+   STBSP__LEFTJUST = 1,
+   STBSP__LEADINGPLUS = 2,
+   STBSP__LEADINGSPACE = 4,
+   STBSP__LEADING_0X = 8,
+   STBSP__LEADINGZERO = 16,
+   STBSP__INTMAX = 32,
+   STBSP__TRIPLET_COMMA = 64,
+   STBSP__NEGATIVE = 128,
+   STBSP__HALFWIDTH = 256,
+   STBSP__METRIC_SUFFIX = 512,
+   STBSP__METRIC_1024 = (STBSP__METRIC_SUFFIX << 1),
+   STBSP__METRIC_JEDEC = (STBSP__METRIC_1024 << 1),
+   STBSP__METRIC_NOSPACE = 4096
+};
 
 #if defined(_MSC_VER)
 #define STBSP__INLINE __forceinline
@@ -454,14 +457,10 @@ static STBSP__NOINLINE char *stbsp__fill_pattern(char *Out, stbsp__uint32 patter
    char *const end = Out + count;
    stbsp__uint32 const tail = count & (STBSP__WORD_BYTES - 1);
    stbsp__uint32 words = count / STBSP__WORD_BYTES;
-#if STBSP__WORD_BYTES == 8
    stbsp__uint64 const word = ((stbsp__uint64)pattern << 32) | pattern;
-#else
-   stbsp__uint32 const word = pattern;
-#endif
    while (words)
    {
-      stbsp__copy_fixed(Out, &word, sizeof(word));
+      stbsp__copy_fixed(Out, &word, STBSP__WORD_BYTES);
       Out += STBSP__WORD_BYTES;
       --words;
    }
@@ -474,32 +473,26 @@ static STBSP__NOINLINE char *stbsp__fill_pattern(char *Out, stbsp__uint32 patter
    return end;
 }
 
-static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count)
+// The comma position is zero-based within a four-byte cycle, or -1 for a solid fill.
+static char *stbsp__fill_chars(char *Out, char value, stbsp__uint32 count, int comma_at)
 {
+   stbsp__uint32 pattern = (unsigned char)value * 0x01010101u;
 #ifdef STB_SPRINTF_NOUNALIGNED
    while (count && ((stbsp__uintptr)Out & (STBSP__WORD_BYTES - 1)))
    {
-      *Out++ = value;
+      *Out = comma_at == 0 ? stbsp__comma : value;
+      ++Out;
+      if (comma_at >= 0)
+      {
+         comma_at = (comma_at + 3) & 3;
+      }
       --count;
    }
 #endif
-   return stbsp__fill_pattern(Out, (unsigned char)value * 0x01010101u, count);
-}
-
-// A comma can occupy any of the four byte positions in the repeating group.
-static char *stbsp__fill_zero_groups(char *Out, stbsp__uint32 comma, stbsp__uint32 count)
-{
-   stbsp__uint32 pattern = 0x30303030;
-   char *const digits = (char *)&pattern;
-#ifdef STB_SPRINTF_NOUNALIGNED
-   while (count && ((stbsp__uintptr)Out & (STBSP__WORD_BYTES - 1)))
+   if (comma_at >= 0)
    {
-      *Out++ = comma == 0 ? stbsp__comma : '0';
-      comma = (comma - 1) & 3;
-      --count;
+      ((char *)&pattern)[comma_at] = stbsp__comma;
    }
-#endif
-   digits[comma] = stbsp__comma;
    return stbsp__fill_pattern(Out, pattern, count);
 }
 
@@ -554,6 +547,32 @@ static char *stbsp__group_digits(char *Out, char const *src, stbsp__uint32 count
 }
 
 #ifndef STB_SPRINTF_NOFLOAT
+static STBSP__NOINLINE double stbsp__write_metric(char *OutSuffix, double value, unsigned fl, int bScale)
+{
+   double const divisor = (fl & STBSP__METRIC_1024) ? 1024.0 : 1000.0;
+   unsigned scale = 0;
+   unsigned count = (fl & STBSP__METRIC_NOSPACE) ? 0 : 1;
+   while (bScale && scale < 4 && (value >= divisor || value <= -divisor))
+   {
+      value /= divisor;
+      ++scale;
+   }
+   OutSuffix[1] = ' ';
+   if (scale)
+   {
+      char const *const units = (fl & STBSP__METRIC_1024) ? "_KMGT" : "_kMGT";
+      ++count;
+      OutSuffix[count] = units[scale];
+      if ((fl & STBSP__METRIC_1024) && !(fl & STBSP__METRIC_JEDEC))
+      {
+         ++count;
+         OutSuffix[count] = 'i';
+      }
+   }
+   OutSuffix[0] = (char)count;
+   return value;
+}
+
 static void stbsp__write_exponent(char *Out, char marker, int exponent, unsigned minimum)
 {
    unsigned const value = (unsigned)(exponent < 0 ? -exponent : exponent);
@@ -654,6 +673,7 @@ static STBSP__INLINE unsigned stbsp__first_stop(StbspMask hits)
 #define STBSP__SCAN_INLINE
 #endif
 
+// Aligned loads may include bytes after NUL but cannot straddle a page.
 // Start on a four-byte boundary. Literal scans copy up to '%' or NUL; %s scans
 // only count bytes. Leave a partial callback word to the byte loop in vsprintfcb.
 static STBSP__SCAN_INLINE char const *stbsp__scan_words(char *Out, char const *src, stbsp__uint32 available, int bLiteral)
@@ -808,27 +828,18 @@ static STBSP__NOINLINE char *stbsp__hex_block(char *Out, stbsp__uint64 value, ch
 static stbsp__uint32 stbsp__strlen_limited(char const *s, stbsp__uint32 limit)
 {
    char const *sn = s;
-
-#ifndef STBSP__BYTE_SCAN
-   // An aligned word can include bytes after the terminator but cannot straddle a page.
-   while ((stbsp__uintptr)sn & 3)
-   {
-      if (!limit || !*sn)
-      {
-         return (stbsp__uint32)(sn - s);
-      }
-      ++sn;
-      --limit;
-   }
-
-   sn = stbsp__scan_words(0, sn, limit, 0);
-#else
    while (limit && *sn)
    {
+#ifndef STBSP__BYTE_SCAN
+      if (((stbsp__uintptr)sn & 3) == 0)
+      {
+         sn = stbsp__scan_words(0, sn, limit, 0);
+         break;
+      }
+#endif
       ++sn;
       --limit;
    }
-#endif
    return (stbsp__uint32)(sn - s);
 }
 
@@ -867,7 +878,7 @@ static STBSP__NOINLINE char *stbsp__write_groups(StbspOutput *Output, char *Out,
             --left;
             --n;
          }
-         Out = stbsp__fill_zero_groups(Out, left, n);
+         Out = stbsp__fill_chars(Out, '0', n, (int)left);
          left = (left - n) & 3;
       }
       else
@@ -913,7 +924,7 @@ static STBSP__NOINLINE char *stbsp__write_chunks(StbspOutput *Output, char *Out,
       }
       else
       {
-         Out = stbsp__fill_chars(Out, pad, n);
+         Out = stbsp__fill_chars(Out, pad, n, -1);
       }
       count -= n;
       if (room - n <= (unsigned)bLast)
@@ -938,7 +949,7 @@ static STBSP__INLINE char *stbsp__write_padding(StbspOutput *Output, char *Out, 
    {
       return stbsp__write_chunks(Output, Out, 0, count, pad, bLast);
    }
-   return stbsp__fill_chars(Out, pad, count);
+   return stbsp__fill_chars(Out, pad, count, -1);
 }
 
 static STBSP__INLINE char *stbsp__write_affix(StbspOutput *Output, char *Out, char const *affix)
@@ -956,17 +967,29 @@ static STBSP__INLINE char *stbsp__write_affix(StbspOutput *Output, char *Out, ch
    return Out + count;
 }
 
-static STBSP__INLINE char *stbsp__write_span(StbspOutput *Output, char *Out, char const *src, unsigned count, int bLast)
+static char *stbsp__write_span(StbspOutput *Output, char *Out, char const *src, unsigned count, int bLast)
 {
    if (Output->callback)
    {
-      return stbsp__write_chunks(Output, Out, src, count, 0, bLast);
+      unsigned const room = STB_SPRINTF_MIN - (int)(Out - Output->start);
+      if (count >= room || room - count <= (unsigned)bLast)
+      {
+         return stbsp__write_chunks(Output, Out, src, count, 0, bLast);
+      }
    }
    return stbsp__copy_chunk(Out, src, count);
 }
 
 STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback, void *user, char * STBSP__RESTRICT buf, char const * STBSP__RESTRICT fmt, va_list va)
 {
+   // Index by the format byte minus space. '$' advances a level on each occurrence.
+   static unsigned char const flags[] =
+   {
+      STBSP__LEADINGSPACE, 0, 0, STBSP__LEADING_0X, // space through #
+      0, 0, 0, STBSP__TRIPLET_COMMA,               // $ through '
+      0, 0, 0, STBSP__LEADINGPLUS,                 // ( through +
+      0, STBSP__LEFTJUST, 0, 0                     // , through /
+   };
    static char const hex[] = "0123456789abcdefxp";
    static char const hexu[] = "0123456789ABCDEFXP";
    char *bf = buf;
@@ -981,10 +1004,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       stbsp__uint32 fl;
       char const *length;
       stbsp__uint32 zero_run = 0;
-#ifndef STB_SPRINTF_NOFLOAT
       stbsp__uint32 zero_at = 0;
       int bGroupedZeros = 0;
-#endif
 
       #define stbsp__emit(part) \
          do                     \
@@ -1003,7 +1024,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             goto endfmt;
          }
 #ifndef STBSP__BYTE_SCAN
-         if (f[0] != '%' && stbsp__is_scan_aligned(f, bf, 4))
+         if (f[0] != '%' && f[1] != '%' && stbsp__is_scan_aligned(f, bf, 4))
          {
             int const available = callback ? STB_SPRINTF_MIN - (int)(bf - output.start) : INT_MAX;
             char const *const next = stbsp__scan_words(bf, f, available, 1);
@@ -1039,45 +1060,33 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       {
          goto read_length;
       }
-      // flags
       for (;;)
       {
-         switch (f[0])
+         unsigned const index = (unsigned)(f[0] - ' ');
+         if (f[0] == '0')
          {
-         case '-':
-            fl |= STBSP__LEFTJUST;
-            break;
-         case '+':
-            fl |= STBSP__LEADINGPLUS;
-            break;
-         case ' ':
-            fl |= STBSP__LEADINGSPACE;
-            break;
-         case '#':
-            fl |= STBSP__LEADING_0X;
-            break;
-         case '\'':
-            fl |= STBSP__TRIPLET_COMMA;
-            break;
-         case '$':
+            fl |= STBSP__LEADINGZERO;
+         }
+         else if (f[0] == '_')
+         {
+            fl |= STBSP__METRIC_NOSPACE;
+         }
+         else if (index < sizeof(flags) && flags[index])
+         {
+            fl |= flags[index];
+         }
+         else if (f[0] == '$')
          {
             // Each '$' enables the next bit: SI, binary, then JEDEC.
             stbsp__uint32 const levels = fl & (STBSP__METRIC_SUFFIX | STBSP__METRIC_1024);
             fl |= STBSP__METRIC_SUFFIX | (levels << 1);
-            break;
          }
-         case '_':
-            fl |= STBSP__METRIC_NOSPACE;
+         else
+         {
             break;
-         case '0':
-            fl |= STBSP__LEADINGZERO;
-            break;
-         default:
-            goto flags_done;
          }
          ++f;
       }
-   flags_done:
 
       // get the field width
       if (f[0] == '*') {
@@ -1103,17 +1112,12 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
    read_length:
       // %n needs the exact pointer type even when several lengths have the same width.
       length = f;
-      switch (f[0]) {
-      // are we halfwidth?
+      switch (f[0])
+      {
       case 'h':
          fl |= STBSP__HALFWIDTH;
-         ++f;
-         if (f[0] == 'h')
-         {
-            ++f;
-         }
+         f += 1 + (f[1] == 'h');
          break;
-      // are we 64-bit (unix style)
       case 'l':
          fl |= ((sizeof(long) == 8) ? STBSP__INTMAX : 0);
          ++f;
@@ -1122,21 +1126,18 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             ++f;
          }
          break;
-      // are we 64-bit on intmax? (c99)
       case 'j':
          fl |= STBSP__INTMAX;
          ++f;
          break;
-      // are we 64-bit on size_t or ptrdiff_t? (c99)
       case 'z':
-         fl |= (sizeof(size_t) == 8) ? STBSP__INTMAX : 0;
-         ++f;
-         break;
       case 't':
-         fl |= (sizeof(ptrdiff_t) == 8) ? STBSP__INTMAX : 0;
+      {
+         size_t const width = f[0] == 'z' ? sizeof(size_t) : sizeof(ptrdiff_t);
+         fl |= (width == 8) ? STBSP__INTMAX : 0;
          ++f;
          break;
-      // are we 64-bit (msft style)
+      }
       case 'I':
          if ((f[1] == '6') && (f[2] == '4')) {
             fl |= STBSP__INTMAX;
@@ -1148,7 +1149,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             ++f;
          }
          break;
-      default: break;
+      default:
+         break;
       }
 
       // handle each replacement
@@ -1233,22 +1235,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          break;
       }
 
-#ifdef STB_SPRINTF_NOFLOAT
-      case 'A':              // float
-      case 'a':              // hex float
-      case 'G':              // float
-      case 'g':              // float
-      case 'E':              // float
-      case 'e':              // float
-      case 'F':              // float
-      case 'f':              // float
-         va_arg(va, double); // eat it
-         s = (char *)"No float";
-         l = 8;
-         goto text;
-#else
-      case 'A': // hex float
-      case 'a': // hex float
+      case 'A':
+      case 'a':
+#ifndef STB_SPRINTF_NOFLOAT
          h = (f[0] == 'A') ? hexu : hex;
          fv = va_arg(va, double);
          if (stbsp__real_to_parts(&n64, &dp, fv))
@@ -1309,31 +1298,30 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          s = num;
          cs = 1 + (3 << 24);
          goto scopy;
-
+#endif
       case 'G':
       case 'g':
       case 'E':
       case 'e':
-         fv = va_arg(va, double);
-         goto decimal;
       case 'F':
       case 'f':
+#ifdef STB_SPRINTF_NOFLOAT
+         (void)va_arg(va, double);
+         s = (char *)"No float";
+         l = 8;
+         goto text;
+#else
          fv = va_arg(va, double);
       doafloat:
-         if (fl & STBSP__METRIC_SUFFIX)
-         {
-            double const divisor = (fl & STBSP__METRIC_1024) ? 1024.0 : 1000.0;
-            while (fl < 0x4000000 && (fv >= divisor || fv <= -divisor))
-            {
-               fv /= divisor;
-               fl += 0x1000000;
-            }
-         }
-      decimal:
          {
             int const bGeneral = f[0] == 'g' || f[0] == 'G';
             int bScientific = f[0] == 'e' || f[0] == 'E';
             int precision;
+            if ((fl & STBSP__METRIC_SUFFIX) && !bScientific)
+            {
+               // %g keeps the original magnitude. An exponent takes the place of the suffix.
+               fv = stbsp__write_metric(tail, fv, fl, !bGeneral);
+            }
             if (pr < 0)
             {
                pr = 6;
@@ -1351,6 +1339,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             stbsp__lead_sign(fl, lead);
             if (dp == STBSP__SPECIAL)
             {
+               tail[0] = 0;
                fl &= ~STBSP__LEADINGZERO;
                s = (char *)sn + ((f[0] >= 'A' && f[0] <= 'Z') ? l : 0);
                cs = 0;
@@ -1452,25 +1441,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             tz = pr - (stbsp__int32)l;
             pr = 0;
             l += n + zero_run;
-         }
-
-         if (fl & STBSP__METRIC_SUFFIX)
-         {
-            unsigned const scale = fl >> 24;
-            unsigned count = (fl & STBSP__METRIC_NOSPACE) ? 0 : 1;
-            tail[1] = ' ';
-            if (scale)
-            {
-               char const *const units = (fl & STBSP__METRIC_1024) ? "_KMGT" : "_kMGT";
-               ++count;
-               tail[count] = units[scale];
-               if ((fl & STBSP__METRIC_1024) && !(fl & STBSP__METRIC_JEDEC))
-               {
-                  ++count;
-                  tail[count] = 'i';
-               }
-            }
-            tail[0] = (char)count;
          }
          goto scopy;
 #endif
@@ -1662,7 +1632,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             bf = stbsp__copy_bytes(bf, s, l);
             break;
          }
-#ifndef STB_SPRINTF_NOFLOAT
          if (zero_run)
          {
             stbsp__emit(stbsp__write_span(&output, bf, s, zero_at, 0));
@@ -1677,12 +1646,9 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                stbsp__emit(stbsp__write_padding(&output, bf, '0', zero_run, l == 0));
             }
          }
-#endif
          stbsp__emit(stbsp__write_span(&output, bf, s, l, 1));
-#ifndef STB_SPRINTF_NOFLOAT
          stbsp__emit(stbsp__write_padding(&output, bf, '0', tz, 1));
          stbsp__emit(stbsp__write_affix(&output, bf, tail));
-#endif
          stbsp__emit(stbsp__write_padding(&output, bf, ' ', fw, 1));
          break;
 
@@ -1712,19 +1678,6 @@ done:
 }
 
 // cleanup
-#undef STBSP__LEFTJUST
-#undef STBSP__LEADINGPLUS
-#undef STBSP__LEADINGSPACE
-#undef STBSP__LEADING_0X
-#undef STBSP__LEADINGZERO
-#undef STBSP__INTMAX
-#undef STBSP__HALFWIDTH
-#undef STBSP__TRIPLET_COMMA
-#undef STBSP__NEGATIVE
-#undef STBSP__METRIC_SUFFIX
-#undef STBSP__METRIC_1024
-#undef STBSP__METRIC_JEDEC
-#undef STBSP__METRIC_NOSPACE
 #undef STBSP__INLINE
 #undef STBSP__NOINLINE
 #undef STBSP__HEX_BLOCK
