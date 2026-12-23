@@ -7,16 +7,15 @@
 // Contributors:
 //    Fabian "ryg" Giesen (reformatting)
 //    github:aganm (attribute format)
-//
 // Contributors (bugfixes): github:d26435, github:trex78,
 //    Jari Komppa (SI suffixes), Rohit Nirmal, Marcin Wojdyr,
 //    Leonard Ritter, Stefano Zanotti, Adam Allison, Arvid
-//    Gerstmann, Markus Kolb
+//    Gerstmann, Markus Kolb.
 //
 // VERSION HISTORY:
 //    2.00  (2026-12)  Jeff Roberts
-//       New %e, %f and %g conversion using Russ Cox's unrounded scaling:
-//       rounds to nearest, ties to even, up to 18 significant digits.
+//       New %e, %f and %g conversion using Russ Cox's unrounded scaling
+//       stuff - rounds to nearest, ties to even, up to 18 significant digits.
 //       Speed improvements throughout, with SSE2 and NEON scanning.
 //       Wide text (%ls, %lc, %w16s, %w32s), written as UTF-8.
 //       String slices passed by value (%v, %lv, %w16v, %w32v).
@@ -25,13 +24,11 @@
 //       Added stbsp_printf, size_t buffer counts and STB_SPRINTF_NOWIDE.
 //       Removed STB_SPRINTF_MSVC_MODE.
 //       Many bug fixes, with regression tests.
-//
 //    1.x   (2016 to 2021)
 //       Cleanup and reformatting by Fabian "ryg" Giesen (2017).
 //       SI and JEDEC suffixes by Jari Komppa.
 //       Format checking attribute by github:aganm.
 //       Bug fixes from the contributors listed above.
-//
 //    Initial version  (2015/10/20)  Jeff Roberts / RAD Game Tools
 //
 // LICENSE:
