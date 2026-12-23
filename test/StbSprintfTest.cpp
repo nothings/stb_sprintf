@@ -788,6 +788,14 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("   0|    |    |    ", "%#04.0o|%#04.0x|%#04.0X|%#04.0b", 0u, 0u, 0u, 0u);
         Tests.Expect("0X1234,5678,9ABC,DEF0|01,234,567|0B1,00000001", "%#'llX|%#'o|%#'B",
                      0x123456789abcdef0ULL, 01234567u, 0x101u);
+        for (unsigned Shift = 0; Shift < 64; Shift += 4)
+        {
+            unsigned long long const Value = 0xabcdef0123456789ULL >> Shift;
+            Tests.Compare("%#llx|%016llX|%llo", Value, Value, Value);
+        }
+        Tests.Expect("0|0|0|", "%llx|%#llX|%#.0llo|%.0llx", 0ULL, 0ULL, 0ULL, 0ULL);
+        Tests.Expect("10000000,00000000,00000000,00000000,00000000,00000000,00000000,00000001",
+                     "%'llb", 0x8000000000000001ULL);
         Tests.Expect(std::string(sizeof(void *) * 2, '0'), "%#p", static_cast<void *>(nullptr));
     }
     if (Tests.WantsIssue(14))
@@ -795,6 +803,9 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("0x1.0091177587f83p-1022", "%a", 2.23e-308);
         Tests.Expect("0x0.0000000000001p-1022", "%a", 0x1p-1074);
         Tests.Expect("-0x1.123456789abcdp-83", "%a", -0x1.123456789abcdp-83);
+        Tests.Expect("0X1.A0B0C0D0E0F0100P+0", "%.15A", 0x1.a0b0c0d0e0f01p0);
+        Tests.Expect("0x1.p+0|0x1.1p+99|0x1.0000000000001p-999", "%#.0a|%.1a|%.13a",
+                     1.0, 0x1.0fp+99, 0x1.0000000000001p-999);
         Tests.Compare("%.12e|%.9g|%.8f", 1.23456789e-250, 1.23456789e250, 123.125);
     }
     if (Tests.WantsIssue(15))

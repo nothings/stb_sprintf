@@ -420,11 +420,11 @@ static STBSP__INLINE char *stbsp__copy_bytes(char *Out, char const *src, stbsp__
    }
    else if (count)
    {
+      Out[0] = src[0];
       if (count >= 2)
       {
-         stbsp__copy_fixed(Out, src, 2);
+         stbsp__copy_fixed(Out + count - 2, src + count - 2, 2);
       }
-      Out[count - 1] = src[count - 1];
    }
    return Out + count;
 #else
@@ -528,9 +528,9 @@ static STBSP__INLINE char *stbsp__write_decimal(char *OutEnd, stbsp__uint64 valu
 }
 
 // The integer part includes any implied zeros following the stored digits.
-static char *stbsp__group_digits(char *Out, char const *src, stbsp__uint32 count, stbsp__uint32 integer_digits)
+static char *stbsp__group_digits(char *Out, char const *src, stbsp__uint32 count, stbsp__uint32 integer_digits, unsigned width)
 {
-   stbsp__uint32 left = (integer_digits - 1) % 3 + 1;
+   stbsp__uint32 left = (integer_digits - 1) % width + 1;
    STBSP__NO_UNROLL_LOOP_START
    while (1)
    {
@@ -547,7 +547,7 @@ static char *stbsp__group_digits(char *Out, char const *src, stbsp__uint32 count
       {
          *Out = stbsp__comma;
          ++Out;
-         left = 3;
+         left = width;
       }
    }
    return Out;
@@ -562,25 +562,12 @@ static void stbsp__write_exponent(char *Out, char marker, int exponent, unsigned
    {
       size = minimum;
    }
+   // Right-align two pairs. The length, marker and sign cover any surplus digits.
+   stbsp__write_digit_pair(Out + size - 1, value / 100);
+   stbsp__write_digit_pair(Out + size + 1, value % 100);
    Out[0] = (char)(size + 2);
    Out[1] = marker;
    Out[2] = exponent < 0 ? '-' : '+';
-   if (size == 1)
-   {
-      Out[3] = (char)('0' + value);
-   }
-   else
-   {
-      stbsp__write_digit_pair(Out + size + 1, value % 100);
-      if (size == 3)
-      {
-         Out[3] = (char)('0' + value / 100);
-      }
-      else if (size == 4)
-      {
-         stbsp__write_digit_pair(Out + 3, value / 100);
-      }
-   }
 }
 #endif
 
@@ -777,6 +764,43 @@ found:
 #endif
 }
 
+#if defined(STBSP__STOP_BITS) && !defined(STB_SPRINTF_NOUNALIGNED)
+#define STBSP__HEX_BLOCK
+// Write all 16 digits, most significant first. Return the first nonzero digit
+// or the last digit for zero. A hex fraction uses the whole block, including leading zeros.
+static STBSP__NOINLINE char *stbsp__hex_block(char *Out, stbsp__uint64 value, char const *digits)
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+   unsigned long bit;
+#endif
+#if STBSP__STOP_BITS == 1
+#if defined(_MSC_VER) && !defined(__clang__)
+   __m128i const bytes = _mm_cvtsi64_si128((stbsp__int64)_byteswap_uint64(value));
+#else
+   __m128i const bytes = _mm_cvtsi64_si128((stbsp__int64)__builtin_bswap64(value));
+#endif
+   __m128i const pairs = _mm_unpacklo_epi8(_mm_srli_epi16(bytes, 4), bytes);
+   __m128i const nibble = _mm_and_si128(pairs, _mm_set1_epi8(15));
+   __m128i const alpha = _mm_cmpgt_epi8(nibble, _mm_set1_epi8(9));
+   __m128i const gap = _mm_set1_epi8((char)(digits[10] - '0' - 10));
+   __m128i const bias = _mm_add_epi8(_mm_set1_epi8('0'), _mm_and_si128(alpha, gap));
+   __m128i const result = _mm_add_epi8(nibble, bias);
+#else
+   uint8x8_t const bytes = vrev64_u8(vcreate_u8(value));
+   uint8x8x2_t const pairs = vzip_u8(vshr_n_u8(bytes, 4), bytes);
+   uint8x16_t const nibble = vandq_u8(vcombine_u8(pairs.val[0], pairs.val[1]), vdupq_n_u8(15));
+   uint8x16_t const result = vqtbl1q_u8(vld1q_u8((unsigned char const *)digits), nibble);
+#endif
+   stbsp__copy_fixed(Out, &result, 16);
+#if defined(_MSC_VER) && !defined(__clang__)
+   _BitScanReverse64(&bit, value | 1);
+   return Out + 15 - (bit >> 2);
+#else
+   return Out + (__builtin_clzll(value | 1) >> 2);
+#endif
+}
+#endif
+
 #undef STBSP__SCAN_INLINE
 #undef STBSP__STOP_BITS
 #endif
@@ -956,8 +980,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       char tail[8];
       stbsp__uint32 fl;
       char const *length;
-#ifndef STB_SPRINTF_NOFLOAT
       stbsp__uint32 zero_run = 0;
+#ifndef STB_SPRINTF_NOFLOAT
       stbsp__uint32 zero_at = 0;
       int bGroupedZeros = 0;
 #endif
@@ -1172,9 +1196,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       case 'n':
       {
          size_t const count = output.total + (size_t)(bf - output.start);
-         switch (length[0])
+         if (fl & STBSP__HALFWIDTH)
          {
-         case 'h':
             if (length[1] == 'h')
             {
                *va_arg(va, signed char *) = (signed char)count;
@@ -1183,43 +1206,29 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             {
                *va_arg(va, short *) = (short)count;
             }
-            break;
-         case 'l':
-            if (length[1] == 'l')
-            {
-               *va_arg(va, stbsp__int64 *) = count;
-            }
-            else
-            {
-               *va_arg(va, long *) = (long)count;
-            }
-            break;
-         case 'j':
+         }
+         else if (length[0] == 'l' && length[1] == 'n')
+         {
+            *va_arg(va, long *) = (long)count;
+         }
 #ifdef INTMAX_MAX
+         else if (length[0] == 'j')
+         {
             *va_arg(va, intmax_t *) = count;
-#else
-            *va_arg(va, stbsp__int64 *) = count;
+         }
 #endif
-            break;
-         case 'I':
-            if (length[1] == '6')
-            {
-               *va_arg(va, stbsp__int64 *) = count;
-               break;
-            }
-            if (length[1] == '3')
-            {
-               *va_arg(va, int *) = (int)count;
-               break;
-            }
-            // fall through
-         case 'z': // ptrdiff_t is the signed counterpart of size_t on the supported ABIs.
-         case 't':
+         else if (length[0] == 't' || length[0] == 'z' || (length[0] == 'I' && length[1] == 'n'))
+         {
+            // ptrdiff_t is the signed counterpart of size_t on the supported ABIs.
             *va_arg(va, ptrdiff_t *) = (ptrdiff_t)count;
-            break;
-         default:
+         }
+         else if (fl & STBSP__INTMAX)
+         {
+            *va_arg(va, stbsp__int64 *) = count;
+         }
+         else
+         {
             *va_arg(va, int *) = (int)count;
-            break;
          }
          break;
       }
@@ -1253,7 +1262,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
 
          // Six hex digits cover 24 fraction bits. Use all 52 if any lower bit is set.
          pr = (pr >= 0) ? pr : ((n64 & 0x0fffffff) ? 13 : 6);
-         s = num + STBSP__DIGIT_SPACE;
+         s = num;
 
          stbsp__lead_sign(fl, lead);
 
@@ -1281,21 +1290,23 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             *s++ = stbsp__period;
          }
 
-         // print the bits
-         n = pr;
-         if (n > 13)
-            n = 13;
-         if (pr > (stbsp__int32)n)
-            tz = pr - n;
+         n = pr < 13 ? (unsigned)pr : 13;
+         tz = pr - n;
          pr = 0;
-         while (n--) {
-            *s++ = h[(n64 >> 60) & 15];
+         l = (stbsp__uint32)(s - num) + n;
+#ifdef STBSP__HEX_BLOCK
+         stbsp__hex_block(s, n64, h);
+#else
+         while (n)
+         {
+            *s = h[n64 >> 60];
+            ++s;
             n64 <<= 4;
+            --n;
          }
-
+#endif
          stbsp__write_exponent(tail, h[17], dp, 1);
-         l = (int)(s - (num + STBSP__DIGIT_SPACE));
-         s = num + STBSP__DIGIT_SPACE;
+         s = num;
          cs = 1 + (3 << 24);
          goto scopy;
 
@@ -1404,7 +1415,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                s = (char *)sn - (zero_at - n) - (l && bPoint);
                if (zero_at != n)
                {
-                  stbsp__group_digits(s, sn, n, (stbsp__uint32)dp);
+                  stbsp__group_digits(s, sn, n, (stbsp__uint32)dp, 3);
                }
                else if (s != sn)
                {
@@ -1482,13 +1493,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          digits_per_group = 4;
       radixnum:
          h = (f[0] == 'B' || f[0] == 'X') ? hexu : hex;
-         if (fl & STBSP__LEADING_0X)
-         {
-            lead[0] = bits_per_digit == 3 ? 1 : 2;
-            lead[1] = '0';
-            lead[2] = bits_per_digit == 1 ? h[11] : h[16];
-         }
-         fl &= ~(pr >= 0 ? STBSP__LEADINGZERO : 0);
          if (f[0] == 'p')
          {
             n64 = (stbsp__uintptr)va_arg(va, void *);
@@ -1506,54 +1510,43 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             n64 = va_arg(va, stbsp__uint32);
          }
 
-         s = num + STBSP__NUMSZ;
-         // Zero has no prefix, except for the digit required by %#.0o.
-         if (!n64)
+         if (fl & STBSP__LEADING_0X)
          {
-            if (f[0] == 'o' && lead[0] && !pr)
+            if (n64)
+            {
+               lead[0] = bits_per_digit == 3 ? 1 : 2;
+               lead[1] = '0';
+               lead[2] = bits_per_digit == 1 ? h[11] : h[16];
+               // The leading zero of an octal number counts toward its precision.
+               if (bits_per_digit == 3 && pr > 0)
+               {
+                  --pr;
+               }
+            }
+            else if (bits_per_digit == 3 && !pr)
             {
                pr = 1;
             }
-            lead[0] = 0;
-            if (!pr)
-            {
-               l = 0;
-               cs = 0;
-               goto scopy;
-            }
          }
+         s = num + STBSP__NUMSZ;
+#ifdef STBSP__HEX_BLOCK
+         if (bits_per_digit == 4)
          {
+            s = stbsp__hex_block(s - 16, n64, h);
+         }
+         else
+#endif
+         {
+            stbsp__uint64 value = n64;
             stbsp__uint32 const mask = (1u << bits_per_digit) - 1;
-            stbsp__uint32 left = (fl & STBSP__TRIPLET_COMMA) ? digits_per_group : STBSP__NUMSZ;
-            for (;;)
+            do
             {
                --s;
-               *s = h[n64 & mask];
-               n64 >>= bits_per_digit;
-               if (!n64)
-               {
-                  break;
-               }
-               --left;
-               if (!left)
-               {
-                  --s;
-                  *s = stbsp__comma;
-                  left = digits_per_group;
-               }
-            }
+               *s = h[value & mask];
+               value >>= bits_per_digit;
+            } while (value);
          }
-         l = (stbsp__uint32)((num + STBSP__NUMSZ) - s);
-         cs = l + (digits_per_group << 24);
-         if (pr < 0)
-         {
-            pr = 0;
-         }
-         else if (f[0] == 'o' && pr)
-         {
-            pr -= lead[0];
-         }
-         goto scopy;
+         goto integer_digits;
 
       case 'u': // unsigned
          fl &= ~(STBSP__LEADINGPLUS | STBSP__LEADINGSPACE);
@@ -1594,15 +1587,18 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
 #endif
 
+         stbsp__lead_sign(fl, lead);
          s = stbsp__write_decimal(num + STBSP__NUMSZ, n64);
+         digits_per_group = 3;
+      integer_digits:
          l = (stbsp__uint32)((num + STBSP__NUMSZ) - s);
-         if ((fl & STBSP__TRIPLET_COMMA) && l > 3)
+         if ((fl & STBSP__TRIPLET_COMMA) && l > digits_per_group)
          {
-            // The grouped field at the front fits before the 20 digits at the end.
-            l = (stbsp__uint32)(stbsp__group_digits(num, s, l, l) - num);
+            // Binary needs up to 64 digits and seven separators. Write the groups
+            // from the front so each digit is read before its slot is reused.
+            l = (stbsp__uint32)(stbsp__group_digits(num, s, l, l, digits_per_group) - num);
             s = num;
          }
-         stbsp__lead_sign(fl, lead);
          if (pr < 0)
          {
             pr = 0;
@@ -1615,7 +1611,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                l = 0;
             }
          }
-         cs = l + (3 << 24);
+         cs = l + (digits_per_group << 24);
 
       scopy:
          if ((fw | pr | lead[0]) == 0)
@@ -1660,13 +1656,13 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
 
       copy_value:
-#ifndef STB_SPRINTF_NOFLOAT
          // A contiguous field with nothing following it needs only one copy.
          if (!callback && !(fw | zero_run | tz | tail[0]))
          {
             bf = stbsp__copy_bytes(bf, s, l);
             break;
          }
+#ifndef STB_SPRINTF_NOFLOAT
          if (zero_run)
          {
             stbsp__emit(stbsp__write_span(&output, bf, s, zero_at, 0));
@@ -1731,6 +1727,7 @@ done:
 #undef STBSP__METRIC_NOSPACE
 #undef STBSP__INLINE
 #undef STBSP__NOINLINE
+#undef STBSP__HEX_BLOCK
 #undef STBSP__NUMSZ
 #undef STBSP__NO_UNROLL_LOOP_START
 #undef stbsp__emit
