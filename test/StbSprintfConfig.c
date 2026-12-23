@@ -112,6 +112,12 @@ static int check_number_buffer(void)
         fputs("Maximum grouped binary conversion failed\n", stderr);
         return 1;
     }
+    if (stbsp_sprintf(Text, "%w8d %w16u %w32x %w64d", 0x1ff, 0x1ffff, ~0u, -5LL) != 20 ||
+        strcmp(Text, "-1 65535 ffffffff -5") != 0)
+    {
+        fputs("Integer bit width lengths failed\n", stderr);
+        return 1;
+    }
 #ifdef STB_SPRINTF_NOFLOAT
     if (stbsp_sprintf(Text, "%f:%d", 1.25, 42) != 11 || strcmp(Text, "No float:42") != 0)
     {
@@ -126,14 +132,15 @@ static int check_number_buffer(void)
 static int check_wide_text(void)
 {
 #ifdef STB_SPRINTF_NOWIDE
-    // %ls and %lc read a char string and a char, and the arguments after them stay in step.
+    // The wide forms read a char string or a char, and the arguments after them stay in step.
     char Narrow[32];
-    if (stbsp_sprintf(Narrow, "%ls|%lc:%d", "narrow", 'z', 42) != 11 || strcmp(Narrow, "narrow|z:42") != 0)
+    if (stbsp_sprintf(Narrow, "%w32c%w16s|%ls|%lc:%d", 'x', "y", "narrow", 'z', 42) != 14 ||
+        strcmp(Narrow, "xy|narrow|z:42") != 0)
     {
-        fputs("%ls and %lc without wide text failed\n", stderr);
+        fputs("Wide forms without wide text failed\n", stderr);
         return 1;
     }
-    puts("wide text: omitted, %ls and %lc read as %s and %c OK");
+    puts("wide text: omitted, wide forms read as %s and %c OK");
     return 0;
 #else
     // wchar_t holds UTF-16 on Windows and UTF-32 elsewhere. Both must give the same UTF-8.

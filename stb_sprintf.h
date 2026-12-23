@@ -3,7 +3,7 @@
 // http://github.com/nothings/stb
 //
 // allowed types:  sc uidBboXx p AaGgEeFf n
-// lengths      :  hh h l ll j z t L I64 I32 I, and w16 w32 with s and c
+// lengths      :  hh h l ll j z t L w8 w16 w32 w64 I64 I32 I
 //
 // Contributors:
 //    Fabian "ryg" Giesen (reformatting)
@@ -59,10 +59,10 @@ need compiler runtime helpers for 64-bit integer arithmetic.
 Approximate sizes added to a minimal C program (MSVC x64, /O2 /MT):
 
                                             Code    Code + data
-  stbsp_sprintf only                     9.8 KiB       11.9 KiB
-  stbsp_sprintf w/ STB_SPRINTF_NOWIDE    8.6 KiB       10.6 KiB
-  stbsp_sprintf w/ STB_SPRINTF_NOFLOAT   6.0 KiB        6.8 KiB
-  stbsp_sprintf w/ both of those         4.9 KiB        5.5 KiB
+  stbsp_sprintf only                     9.8 KiB       12.0 KiB
+  stbsp_sprintf w/ STB_SPRINTF_NOWIDE    8.7 KiB       10.7 KiB
+  stbsp_sprintf w/ STB_SPRINTF_NOFLOAT   6.1 KiB        6.9 KiB
+  stbsp_sprintf w/ both of those         5.0 KiB        5.6 KiB
   Static CRT sprintf only               25.3 KiB       29.7 KiB
 
 API:
@@ -126,14 +126,14 @@ written as U+FFFD. The locale is not used.
 
 If you don't need wide text, define STB_SPRINTF_NOWIDE before including
 the implementation. This saves about 1.3 KiB of code and data in the
-MSVC build above. %ls and %lc are then read as %s and %c, and the w16
-and w32 lengths are not recognized.
+MSVC build above. The wide conversions are then read as %s and %c.
 
 64-BIT INTS:
 ============
 This library also supports 64-bit integers and you can use MSVC style or
 GCC style indicators (%I64d or %lld). It also supports the C99 lengths
-for intmax_t, size_t and ptrdiff_t (%jd, %zu and %td).
+for intmax_t, size_t and ptrdiff_t (%jd, %zu and %td), and the C23
+lengths w8, w16, w32 and w64 for an integer of that many bits (%w64d).
 
 EXTRAS:
 =======
@@ -346,9 +346,10 @@ enum
 #endif
 
 // Both char and short arrive through the default argument promotions as int.
+// The lengths hh and w8 name a char.
 static int stbsp__narrow_int(int value, char const *length, int bSigned)
 {
-   if (length[1] == 'h')
+   if (length[1] == 'h' || length[1] == '8')
    {
       return bSigned ? (signed char)value : (unsigned char)value;
    }
@@ -1382,14 +1383,32 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
 #endif
          break;
-#ifndef STB_SPRINTF_NOWIDE
       case 'w':
-         // "w16" and "w32" name the encoding of wide text.
-         if (!(((f[1] == '1' && f[2] == '6') || (f[1] == '3' && f[2] == '2')) && (f[3] == 's' || f[3] == 'c')))
+         // "w8", "w16", "w32" and "w64" give the width of an integer in bits.
+         if (f[1] == '8')
          {
-            break;
+            fl |= STBSP__HALFWIDTH;
+            f += 2;
          }
-         f += 3;
+         else if (f[1] == '6' && f[2] == '4')
+         {
+            fl |= STBSP__INTMAX;
+            f += 3;
+         }
+         else if ((f[1] == '1' && f[2] == '6') || (f[1] == '3' && f[2] == '2'))
+         {
+            fl |= (f[1] == '1') ? STBSP__HALFWIDTH : 0;
+            f += 3;
+#ifndef STB_SPRINTF_NOWIDE
+            // Before s or c, they name the encoding of wide text.
+            if (f[0] == 's' || f[0] == 'c')
+            {
+               goto wide_text;
+            }
+#endif
+         }
+         break;
+#ifndef STB_SPRINTF_NOWIDE
       wide_text:
          // %ls and %lc also arrive here. Wide text is written by its own function.
          if (f[0] == 'c')
@@ -1490,7 +1509,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          size_t const count = output.total + (size_t)(bf - output.start);
          if (fl & STBSP__HALFWIDTH)
          {
-            if (length[1] == 'h')
+            if (length[1] == 'h' || length[1] == '8')
             {
                *va_arg(va, signed char *) = (signed char)count;
             }

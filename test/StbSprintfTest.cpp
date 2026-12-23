@@ -574,6 +574,27 @@ void TestRounding(TestCases &Tests)
     Tests.Compare("%#030.16a", 0.1234567123456);
 }
 
+// The C23 lengths w8, w16, w32 and w64 give the width of an integer in bits.
+void TestBitWidths(TestCases &Tests)
+{
+    Tests.Expect("-1 255 ff 0XFF", "%w8d %w8u %w8x %#w8X", 0x1ff, 0x1ff, 0x1ff, 0x1ff);
+    Tests.Expect("-32768 65535 0xffff 177777", "%w16i %w16u %#w16x %w16o", 0x18000, 0x1ffff, 0x1ffff, -1);
+    Tests.Expect("-2147483648 4294967295 ffffffff", "%w32d %w32u %w32x", std::numeric_limits<int>::min(), ~0u, ~0u);
+    Tests.Expect("-9223372036854775808 18446744073709551615 ffffffffffffffff", "%w64d %w64u %w64x",
+                 std::numeric_limits<long long>::min(), ~0ULL, ~0ULL);
+    Tests.Expect("  +7|007|1,234,567|11111111|5:6", "%+4w8d|%03w16i|%'w32d|%w8b|%w64d:%d", 7, 7, 1234567, -1, 5LL, 6);
+    // Any other width is not a length.
+    Tests.Expect("w7d|w128d", "%w7d|%w128d");
+
+    signed char Bytes[] = { -1, 11 };
+    short Shorts[] = { -1, 12 };
+    int Count = -1;
+    long long WideCount = -1;
+    Tests.Expect("abcd", "a%w8nb%w16nc%w32nd%w64n", Bytes, Shorts, &Count, &WideCount);
+    Tests.Require(Bytes[0] == 1 && Bytes[1] == 11 && Shorts[0] == 2 && Shorts[1] == 12 && Count == 3 && WideCount == 4,
+                  "%w8n, %w16n, %w32n and %w64n extents");
+}
+
 #ifndef STB_SPRINTF_NOWIDE
 // %ls reads wchar_t text. %w16s and %w32s read UTF-16 and UTF-32 on every platform.
 void TestWideText(TestCases &Tests)
@@ -1698,6 +1719,7 @@ int main(int argc, char **argv)
     else if (Mode != Coverage::Smoke)
     {
         Tests.Run("stb extensions", TestExtensions);
+        Tests.Run("C23 bit widths", TestBitWidths);
 #ifndef STB_SPRINTF_NOWIDE
         Tests.Run("wide text", TestWideText);
 #endif
