@@ -5,13 +5,11 @@
   python test/Run.py --smoke                 API and one exponent per numeric path
   python test/Run.py --vectors               Fixed examples only, no sweeps
   python test/Run.py --issue 18              Regressions for one GitHub issue
-  python test/Run.py --strict                Report known differences as failures
   python test/Run.py --full double --jobs 8  Long numeric sweep
   python test/Run.py speed --check           Verify benchmark inputs without timing
   python test/Run.py speed --ms 40           Time each printer for 40 ms per row
 
 --full accepts float, double, hex or powers. With no name it runs all four.
-Use --strict with --vectors to list just the example differences.
 """
 
 import os

@@ -1,6 +1,6 @@
 // c++ -std=c++17 -O2 -pthread StbSprintfTest.cpp -o tests
 // cl /std:c++17 /EHsc /O2 StbSprintfTest.cpp
-// --strict makes exact, documented differences count as failures. --full runs long sweeps.
+// --full runs long sweeps.
 #ifdef _MSC_VER
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -81,12 +81,132 @@ struct Capture
     }
 };
 
+// The digits of a number in decimal, without leading or trailing zeros, and the
+// power of ten of the first digit. A number with no digits is zero.
+struct Decimal
+{
+    std::string Digits;
+    int Exponent = 0;
+};
+
+// The C library prints the exact value of a double when asked for enough places.
+Decimal ExactDecimal(double Value)
+{
+    char Text[1500];
+    const int Length = std::snprintf(Text, sizeof(Text), "%.1100f", std::fabs(Value));
+    const std::string All(Text, Length);
+    const size_t Point = All.find('.');
+    const std::string Digits = All.substr(0, Point) + All.substr(Point + 1);
+    const size_t First = Digits.find_first_not_of('0');
+    Decimal Result;
+    if (First != std::string::npos)
+    {
+        Result.Exponent = static_cast<int>(Point) - 1 - static_cast<int>(First);
+        Result.Digits = Digits.substr(First, Digits.find_last_not_of('0') + 1 - First);
+    }
+    return Result;
+}
+
+// Round to 'Keep' significant digits, with an exact half going to the even
+// neighbor. Keep can be zero, to round at the place before the first digit.
+void RoundDecimal(Decimal &Number, int Keep)
+{
+    std::string &Digits = Number.Digits;
+    const int Size = static_cast<int>(Digits.size());
+    if (Keep >= Size)
+    {
+        return;
+    }
+    bool bUp = false;
+    if (Keep >= 0)
+    {
+        const bool bHalf = Digits[Keep] == '5' && Keep + 1 == Size;
+        const bool bOdd = Keep > 0 && ((Digits[Keep - 1] - '0') & 1);
+        bUp = bHalf ? bOdd : Digits[Keep] >= '5';
+    }
+    Digits.resize(std::max(Keep, 0));
+    if (bUp)
+    {
+        int Index = Keep - 1;
+        while (Index >= 0 && Digits[Index] == '9')
+        {
+            Digits[Index] = '0';
+            --Index;
+        }
+        if (Index >= 0)
+        {
+            ++Digits[Index];
+        }
+        else
+        {
+            Digits.insert(Digits.begin(), '1');
+            ++Number.Exponent;
+        }
+    }
+    Digits.erase(Digits.find_last_not_of('0') + 1);
+    if (Digits.empty())
+    {
+        Number.Exponent = 0;
+    }
+}
+
+// What stb_sprintf documents for %e, %f and %g: the exact value rounded once to at
+// most 18 significant digits, then zeros. OutWanted is the number of significant
+// digits that the format asks for.
+std::string LimitedDecimal(Decimal Number, char Conversion, int Precision, bool bAlternate, bool bNegative, int &OutWanted)
+{
+    if (Conversion == 'g' && Precision == 0)
+    {
+        Precision = 1;
+    }
+    OutWanted = Conversion == 'f' ? Number.Exponent + 1 + Precision : (Conversion == 'e' ? Precision + 1 : Precision);
+    RoundDecimal(Number, std::min(OutWanted, 18));
+    bool bScientific = Conversion == 'e';
+    int Places = Precision;
+    if (Conversion == 'g')
+    {
+        // The notation follows the exponent after rounding.
+        bScientific = Number.Exponent < -4 || Number.Exponent >= Precision;
+        Places = bScientific ? Precision - 1 : Precision - 1 - Number.Exponent;
+    }
+    // The power of ten of the first digit printed and of the digit before the point.
+    const int Top = bScientific ? Number.Exponent : std::max(Number.Exponent, 0);
+    const int Unit = bScientific ? Number.Exponent : 0;
+    std::string Text = bNegative ? "-" : "";
+    for (int Power = Top; Power >= Unit - Places; --Power)
+    {
+        const int Index = Number.Exponent - Power;
+        if (Power == Unit - 1)
+        {
+            Text += '.';
+        }
+        Text += Index >= 0 && Index < static_cast<int>(Number.Digits.size()) ? Number.Digits[Index] : '0';
+    }
+    if (Places == 0 && bAlternate)
+    {
+        Text += '.';
+    }
+    else if (Conversion == 'g' && !bAlternate && Places > 0)
+    {
+        Text.erase(Text.find_last_not_of('0') + 1);
+        if (Text.back() == '.')
+        {
+            Text.pop_back();
+        }
+    }
+    if (bScientific)
+    {
+        char Suffix[16];
+        std::snprintf(Suffix, sizeof(Suffix), "e%+03d", Number.Exponent);
+        Text += Suffix;
+    }
+    return Text;
+}
+
 struct TestCases
 {
-    bool bStrict = false;
     int Count = 0;
     int Failed = 0;
-    int Differences = 0;
     int SelectedIssue = 0;
 
     bool WantsIssue(int Number) const
@@ -112,18 +232,7 @@ struct TestCases
         }
     }
 
-    void ReportDifference(const char *Issue, const char *Format, const std::string &Expected, const std::string &Actual)
-    {
-        ++Differences;
-        if (bStrict)
-        {
-            std::printf("  DIFFERENCE %s [%s]: expected '%.*s', got '%.*s'\n", Issue, Format,
-                        static_cast<int>(Expected.size()), Expected.data(), static_cast<int>(Actual.size()), Actual.data());
-        }
-    }
-
-    void CheckOutput(const std::string &Expected, const char *Issue, const std::string &Alternate,
-                     const char *Format, va_list Arguments)
+    void CheckOutput(const std::string &Expected, const char *Format, va_list Arguments)
     {
         ++Count;
         char Text[Capacity + 1];
@@ -140,18 +249,13 @@ struct TestCases
         const std::string Actual(Text, Length);
         if (Actual != Expected)
         {
-            // Only the precise alternative is recognized. A third result always fails.
-            if (!Issue || Actual != Alternate)
+            Fail(Format, "vsprintf bytes");
+            if (Failed <= 20)
             {
-                Fail(Format, "vsprintf bytes");
-                if (Failed <= 20)
-                {
-                    std::printf("    expected %zu '%.*s', got %d '%.*s'\n", Expected.size(),
-                                static_cast<int>(Expected.size()), Expected.data(), Length, Length, Text);
-                }
-                return;
+                std::printf("    expected %zu '%.*s', got %d '%.*s'\n", Expected.size(),
+                            static_cast<int>(Expected.size()), Expected.data(), Length, Length, Text);
             }
-            ReportDifference(Issue, Format, Expected, Actual);
+            return;
         }
 
         Capture State;
@@ -199,8 +303,54 @@ struct TestCases
     {
         va_list Args;
         va_start(Args, Format);
-        CheckOutput(Expected, nullptr, {}, Format, Args);
+        CheckOutput(Expected, Format, Args);
         va_end(Args);
+    }
+
+    // Check one %e, %f or %g conversion against the exact value rounded once to at
+    // most 18 significant digits. Where the format asks for no more than that, the
+    // C library must print the same, and from 17 digits the text must read back
+    // as the same double.
+    void ExpectDecimal(const Decimal &Exact, char Conversion, int Precision, bool bAlternate, double Value)
+    {
+        char Format[24];
+        std::snprintf(Format, sizeof(Format), "%%%s.%d%c", bAlternate ? "#" : "", Precision, Conversion);
+        int Wanted;
+        const std::string Expected = LimitedDecimal(Exact, Conversion, Precision, bAlternate, std::signbit(Value), Wanted);
+        const int PriorFailures = Failed;
+        Expect(Expected, Format, Value);
+        if (Wanted <= 18)
+        {
+            char Reference[Capacity];
+            const int Length = std::snprintf(Reference, sizeof(Reference), Format, Value);
+            const std::string Library(Reference, std::max(std::min(Length, Capacity - 1), 0));
+            bool bLibraryAgrees = Length >= 0 && Library == Expected;
+#ifdef __GLIBC__
+            // When rounding carries %#g from fixed into scientific notation, glibc
+            // leaves out the zeros after the point: "1.e+06" for "1.00000e+06".
+            const size_t Point = Expected.find('.');
+            const size_t Marker = Expected.find('e');
+            if (!bLibraryAgrees && bAlternate && Conversion == 'g' && Marker != std::string::npos &&
+                Exact.Exponent < std::max(Precision, 1) &&
+                Expected.find_first_not_of('0', Point + 1) == Marker)
+            {
+                bLibraryAgrees = Library == Expected.substr(0, Point + 1) + Expected.substr(Marker);
+            }
+#endif
+            Require(bLibraryAgrees, Format);
+            if (!bLibraryAgrees && Failed <= 20)
+            {
+                std::printf("    C library printed '%s'\n", Library.c_str());
+            }
+        }
+        if (Wanted >= 17)
+        {
+            Require(CopyBits<uint64_t>(std::strtod(Expected.c_str(), nullptr)) == CopyBits<uint64_t>(Value), Format);
+        }
+        if (Failed != PriorFailures && Failed <= 20)
+        {
+            std::printf("    value %a, expected '%s'\n", Value, Expected.c_str());
+        }
     }
 
     void ExpectFirstChunk(const std::string &Expected, const char *Format, ...)
@@ -211,14 +361,6 @@ struct TestCases
         const int Written = stbsp_vsprintfcb(Capture::CollectAndStop, &State, State.Chunks[0], Format, Args);
         va_end(Args);
         Require(State.bValid && Written == State.Size && std::string(State.Bytes, State.Size) == Expected, Format);
-    }
-
-    void Known(const char *Issue, const std::string &Expected, const std::string &Alternate, const char *Format, ...)
-    {
-        va_list Args;
-        va_start(Args, Format);
-        CheckOutput(Expected, Issue, Alternate, Format, Args);
-        va_end(Args);
     }
 
     void Compare(const char *Format, ...)
@@ -234,7 +376,7 @@ struct TestCases
             return;
         }
         va_start(Args, Format);
-        CheckOutput(std::string(Reference, Length), nullptr, {}, Format, Args);
+        CheckOutput(std::string(Reference, Length), Format, Args);
         va_end(Args);
     }
 
@@ -242,10 +384,8 @@ struct TestCases
     {
         const int Start = Count;
         const int PriorFailures = Failed;
-        const int PriorDifferences = Differences;
         CheckGroup(*this);
-        std::printf("%-22s %5d checks, %d unexpected, %d known differences\n", Name, Count - Start,
-                    Failed - PriorFailures, Differences - PriorDifferences);
+        std::printf("%-22s %5d checks, %d unexpected\n", Name, Count - Start, Failed - PriorFailures);
     }
 };
 
@@ -443,24 +583,31 @@ void TestStrings(TestCases &Tests)
 
 void TestPointer(TestCases &Tests, uintptr_t Value)
 {
-    // libc is free to choose a different pointer spelling, even for null.
-    char Digits[2 * sizeof(void *) + 1];
-    std::snprintf(Digits, sizeof(Digits), "%0*llx", static_cast<int>(2 * sizeof(void *)),
-                  static_cast<unsigned long long>(Value));
+    // libc is free to choose its own pointer spelling. This one follows %#x, with its own text for null.
+    char Digits[2 * sizeof(void *) + 3];
+    std::snprintf(Digits, sizeof(Digits), "%#llx", static_cast<unsigned long long>(Value));
+    std::string const Text = Value ? Digits : "(nullptr)";
     void *Pointer = reinterpret_cast<void *>(Value);
-    const std::string Wide(20 - std::strlen(Digits), ' ');
-    const std::string Narrow(std::strlen(Digits) < 10 ? 10 - std::strlen(Digits) : 0, ' ');
-    Tests.Expect(Digits, "%p", Pointer);
-    Tests.Expect(Wide + Digits, "%20p", Pointer);
-    Tests.Expect(Wide + Digits, "%20.5p", Pointer);
-    Tests.Expect(Digits + Wide, "%-20.5p", Pointer);
-    Tests.Expect(Digits, "%5.20p", Pointer);
-    Tests.Expect(Digits, "%-5.20p", Pointer);
-    Tests.Expect(Wide + Digits, "%020p", Pointer);
-    Tests.Expect(Wide + Digits, "%*p", 20, Pointer);
-    Tests.Expect(Narrow + Digits, "%10p", Pointer);
-    Tests.Expect(Narrow + Digits, "%10.5p", Pointer);
-    Tests.Expect(Narrow + Digits, "%010p", Pointer);
+    std::string const Wide(20 - Text.size(), ' ');
+    std::string const Narrow(Text.size() < 10 ? 10 - Text.size() : 0, ' ');
+    Tests.Expect(Text, "%p", Pointer);
+    Tests.Expect(Wide + Text, "%20p", Pointer);
+    Tests.Expect(Text + Wide, "%-20p", Pointer);
+    Tests.Expect(Wide + Text, "%*p", 20, Pointer);
+    Tests.Expect(Narrow + Text, "%10p", Pointer);
+    if (Value)
+    {
+        // The zero flag and a precision add digits after the prefix.
+        std::string const Bare = Text.substr(2);
+        Tests.Expect("0x" + std::string(18 - Bare.size(), '0') + Bare, "%020p", Pointer);
+        Tests.Expect("0x" + std::string(20 - Bare.size(), '0') + Bare, "%.20p", Pointer);
+        Tests.Expect(Text + "|" + Text, "%.1p|%1p", Pointer, Pointer);
+    }
+    else
+    {
+        // A precision shortens the text for null.
+        Tests.Expect("(null|     (nu|(nullptr)", "%.5p|%8.3p|%.20p", Pointer, Pointer, Pointer);
+    }
 }
 
 void TestIntegers(TestCases &Tests)
@@ -574,6 +721,43 @@ void TestRounding(TestCases &Tests)
     Tests.Compare("%#030.16a", 0.1234567123456);
 }
 
+stb_sprintf_stringslice MakeSlice(char const *Text, size_t Count)
+{
+    stb_sprintf_stringslice Slice = { Text, Count };
+    return Slice;
+}
+
+// %v takes a pointer and a count as one argument, passed by value.
+void TestStringSlices(TestCases &Tests)
+{
+    constexpr char Text[] = "hello, world";
+    Tests.Expect("(7) voila: llo, w!", "(%d) voila: %v!", 7, MakeSlice(Text + 2, 6));
+    Tests.Expect("|hello|   hello|hello   |hel|  hel|00hel|", "|%v|%8v|%-8v|%.3v|%5.3v|%05.3v|", MakeSlice(Text, 5),
+                 MakeSlice(Text, 5), MakeSlice(Text, 5), MakeSlice(Text, 5), MakeSlice(Text, 5), MakeSlice(Text, 5));
+    Tests.Expect("hello|hello", "%.*v|%*.*v", 9, MakeSlice(Text, 5), 2, 8, MakeSlice(Text, 5));
+
+    // Every byte is written, including zeros, and nothing past the count is read.
+    char const Open[] = { 'a', '\0', 'b', '\0' };
+    Tests.Expect(std::string(Open, 4) + ":7", "%v:%d", MakeSlice(Open, 4), 7);
+    Tests.Expect("[]|[]|[a]", "[%v]|[%v]|[%v]", MakeSlice(Text, 0), MakeSlice(nullptr, 0), MakeSlice(Open, 1));
+
+    // Place the struct at each argument position, among integer and floating-point arguments.
+    Tests.Expect("ab 1 2 3", "%v %d %d %d", MakeSlice("ab", 2), 1, 2, 3);
+    Tests.Expect("1 ab 2 3", "%d %v %d %d", 1, MakeSlice("ab", 2), 2, 3);
+    Tests.Expect("1 2 ab 3", "%d %d %v %d", 1, 2, MakeSlice("ab", 2), 3);
+    Tests.Expect("1 2 3 ab 4", "%d %d %d %v %d", 1, 2, 3, MakeSlice("ab", 2), 4);
+    Tests.Expect("1 ab 2.5 cd 3 ef gh 4", "%d %v %g %v %lld %v %v %d", 1, MakeSlice("ab", 2), 2.5, MakeSlice("cd", 2), 3LL,
+                 MakeSlice("ef", 2), MakeSlice("gh", 2), 4);
+
+    // Cross the callback chunks.
+    std::string Long;
+    for (int Index = 0; Index < 600; ++Index)
+    {
+        Long += static_cast<char>('a' + Index % 23);
+    }
+    Tests.Expect("<" + Long + ">", "<%v>", MakeSlice(Long.data(), Long.size()));
+}
+
 // The C23 lengths w8, w16, w32 and w64 give the width of an integer in bits.
 void TestBitWidths(TestCases &Tests)
 {
@@ -626,7 +810,7 @@ void TestWideText(TestCases &Tests)
     Tests.Expect("x|" + Acute + "|" + Grin + "|" + Replacement + "|    " + Euro + "|" + Euro + "  ",
                  "%lc|%w16c|%w32c|%w16c|%7w32c|%-5w16c", L'x', u'\u00e9', U'\U0001F600', 0xd83d, U'\u20ac', u'\u20ac');
     Tests.Expect(std::string("a\0b", 3), "a%lcb", 0);
-    Tests.Expect("null|nu|null", "%ls|%.2w16s|%w32s", static_cast<wchar_t *>(nullptr),
+    Tests.Expect("(null)|(n|(null)", "%ls|%.2w16s|%w32s", static_cast<wchar_t *>(nullptr),
                  static_cast<char16_t *>(nullptr), static_cast<char32_t *>(nullptr));
 
     // Shift each character size across the conversion batches and the callback chunks.
@@ -647,6 +831,9 @@ void TestWideText(TestCases &Tests)
             }
         }
         Tests.Expect(Expected + "|" + Expected, "%w16s|%w32s", Wide.c_str(), Wider.c_str());
+        stb_sprintf_utf16slice const WideView = { Wide.data(), Wide.size() };
+        stb_sprintf_utf32slice const WiderView = { Wider.data(), Wider.size() };
+        Tests.Expect(Expected + "|" + Expected, "%w16v|%w32v", WideView, WiderView);
         for (int Limit = 0; Limit <= 90; ++Limit)
         {
             std::string Kept;
@@ -664,6 +851,29 @@ void TestWideText(TestCases &Tests)
         }
     }
 
+    // A wide slice counts elements, keeps zeros and reads nothing past its end,
+    // here leaving half of a surrogate pair.
+    stb_sprintf_wideslice const Platform = { L"h\u00e9llo", 3 };
+    stb_sprintf_utf16slice const Pair = { u"a\u20ac\U0001F600z", 4 };
+    stb_sprintf_utf16slice const HalfPair = { u"a\u20ac\U0001F600z", 3 };
+    stb_sprintf_utf32slice const Points = { U"a\u20ac\U0001F600z", 3 };
+    Tests.Expect("h" + Acute + "l|a" + Euro + Grin + "|a" + Euro + Replacement + "|a" + Euro + Grin,
+                 "%lv|%w16v|%w16v|%w32v", Platform, Pair, HalfPair, Points);
+    char16_t const Zeros[] = { u'a', 0, u'b', 0 };
+    char32_t const WideZeros[] = { 0, U'\u20ac' };
+    stb_sprintf_utf16slice const ZeroView = { Zeros, 4 };
+    stb_sprintf_utf32slice const WideZeroView = { WideZeros, 2 };
+    Tests.Expect(std::string("a\0b\0|\0", 6) + Euro + "!", "%w16v|%w32v!", ZeroView, WideZeroView);
+    stb_sprintf_utf16slice const Short = { u"a\u20ac", 2 };
+    stb_sprintf_utf32slice const ShortPoints = { U"a\u20ac", 2 };
+    Tests.Expect("  a" + Euro + "|a   |a" + Euro + "  |00a" + Euro, "%6w16v|%-4.3w16v|%-6.4w32v|%06w32v", Short, Short,
+                 ShortPoints, ShortPoints);
+    stb_sprintf_wideslice const Empty = { nullptr, 0 };
+    stb_sprintf_utf16slice const NoElements = { u"x", 0 };
+    Tests.Expect("[][]", "[%lv][%w16v]", Empty, NoElements);
+    Tests.Expect("1 a" + Euro + " 2 hel 2.5 a" + Euro + " 3", "%d %w16v %d %.3v %g %w32v %lld", 1, Short, 2,
+                 MakeSlice("hello", 5), 2.5, ShortPoints, 3LL);
+
     // A stopped callback must not reach the following %n from the padding or from the text.
     std::u16string const Long(3 * STB_SPRINTF_MIN + 5, u'a');
     int After = -1;
@@ -672,6 +882,107 @@ void TestWideText(TestCases &Tests)
     Tests.Require(After == -1, "early stop inside wide text");
 }
 #endif
+
+// Check a value at one decision in the decimal conversion, and the doubles on either side of it.
+void CheckFloatEdge(TestCases &Tests, double Edge)
+{
+    constexpr double Largest = std::numeric_limits<double>::max();
+    for (double Value : { std::nextafter(Edge, 0.0), Edge, std::nextafter(Edge, Largest), -Edge })
+    {
+        const Decimal Exact = ExactDecimal(Value);
+        // Around the last place that %f computes: one short of 18 digits, exactly 18, and one filled with zero.
+        std::vector<int> Places = { 0, 1, 2, 3, 6, 9, 20, 25 };
+        for (int Place = 16 - Exact.Exponent; Place <= 18 - Exact.Exponent; ++Place)
+        {
+            if (Place >= 0 && Place <= 345)
+            {
+                Places.push_back(Place);
+            }
+        }
+        for (int Precision : Places)
+        {
+            Tests.ExpectDecimal(Exact, 'f', Precision, false, Value);
+        }
+        for (int Precision : { 0, 1, 2, 5, 15, 16, 17, 18, 20 })
+        {
+            Tests.ExpectDecimal(Exact, 'e', Precision, false, Value);
+        }
+        for (int Precision : { 0, 1, 2, 6, 16, 17, 18, 19, 25 })
+        {
+            Tests.ExpectDecimal(Exact, 'g', Precision, false, Value);
+        }
+        Tests.ExpectDecimal(Exact, 'g', 6, true, Value);
+        Tests.ExpectDecimal(Exact, 'g', 19, true, Value);
+        Tests.ExpectDecimal(Exact, 'f', 0, true, Value);
+        Tests.ExpectDecimal(Exact, 'e', 0, true, Value);
+    }
+}
+
+void TestFloatEdges(TestCases &Tests)
+{
+    // The expected text comes from the exact value, so first see that the C library prints one.
+    const Decimal Tenth = ExactDecimal(0.1);
+    const Decimal Smallest = ExactDecimal(std::numeric_limits<double>::denorm_min());
+    const Decimal Wide = ExactDecimal(0x1p85);
+    Tests.Require(Tenth.Digits == "1000000000000000055511151231257827021181583404541015625" && Tenth.Exponent == -1,
+                  "exact digits of 0.1 from the C library");
+    Tests.Require(Smallest.Digits.size() == 751 && Smallest.Digits.compare(0, 18, "494065645841246544") == 0 &&
+                  Smallest.Digits.back() == '5' && Smallest.Exponent == -324, "exact digits of the least subnormal");
+    Tests.Require(Wide.Digits == "38685626227668133590597632" && Wide.Exponent == 25, "exact digits of 2^85");
+
+    // Powers of ten: the decade estimate, the choice of notation for %g, and the
+    // switch between the exact multipliers and the table at 10^0 and 10^19.
+    char Text[16];
+    for (int Power = -30; Power <= 30; ++Power)
+    {
+        std::snprintf(Text, sizeof(Text), "1e%d", Power);
+        CheckFloatEdge(Tests, std::strtod(Text, nullptr));
+    }
+    // Powers of two: a new binary exponent, where the decade estimate can step.
+    for (int Exponent = -12; Exponent <= 66; ++Exponent)
+    {
+        CheckFloatEdge(Tests, std::ldexp(1.0, Exponent));
+    }
+    // Exact halves of a printed digit, which go to the even digit. 2^-26 and 2^-27
+    // are halves of the eighteenth digit, where the table supplies the multiplier.
+    for (double Tie : { 0.5, 1.5, 2.5, 0.25, 0.75, 0.125, 0.375, 0.0625, 9.5, 14.75, 15.0, 25.0, 85.0, 95.0, 99.5, 999.5,
+                        999999.5, 2.5e20, 3.5e20, 1.5e22, 0x1p-26, 0x1p-27 })
+    {
+        CheckFloatEdge(Tests, Tie);
+    }
+    // Rounding that carries into the next decade, and into the other notation for %g.
+    for (double Carry : { 9.999999, 0.9999995, 99999.95, 0.00099995, 0.00009999995, 1e23, 0.99999999999999989 })
+    {
+        CheckFloatEdge(Tests, Carry);
+    }
+    // Small values for %f: half of the last place, and too small to reach it.
+    for (double Small : { 0.05, 0.005, 0.0005, 0.024, 0.0025, 5e-7, 1e-7, 1e-300 })
+    {
+        CheckFloatEdge(Tests, Small);
+    }
+    // Large values for %f: more integer digits than are computed.
+    for (double Large : { 0x1p53, 0x1p63, 0x1p64, 0x1p85, 1e100 })
+    {
+        CheckFloatEdge(Tests, Large);
+    }
+    // The ends of the range, and the step from subnormal to normal.
+    for (double End : { std::numeric_limits<double>::denorm_min(), 0x0.fffffffffffffp-1022,
+                        std::numeric_limits<double>::min(), std::numeric_limits<double>::max() })
+    {
+        CheckFloatEdge(Tests, End);
+    }
+
+    // One value in every decade, to use each row and each offset of the table.
+    for (int Power = -323; Power <= 307; ++Power)
+    {
+        std::snprintf(Text, sizeof(Text), "7.5e%d", Power);
+        const double Value = std::strtod(Text, nullptr);
+        const Decimal Exact = ExactDecimal(Value);
+        Tests.ExpectDecimal(Exact, 'e', 16, false, Value);
+        Tests.ExpectDecimal(Exact, 'e', 17, false, Value);
+        Tests.ExpectDecimal(Exact, 'g', 17, false, Value);
+    }
+}
 
 // nothings/stb tests/test_sprintf.c (public domain or MIT). The mixed-argument
 // checks also exercise the argument list as it crosses a callback boundary.
@@ -701,7 +1012,9 @@ void TestStbExamples(TestCases &Tests)
     Tests.Expect("-5.20", "%+4.2f", -5.2);
     Tests.Expect("0.0       ", "%-10.1f", 0.0);
     Tests.Expect("0.000001", "%f", 9.09834e-07);
-    Tests.Known("decimal digits", "38685626227668133590597632.0", "38685626227668133600000000.0", "%.1f", 0x1p85);
+    // More digits than are computed: 18 of them, then zeros.
+    Tests.Expect("38685626227668133600000000.0", "%.1f", 0x1p85);
+    Tests.ExpectDecimal(ExactDecimal(0x1p85), 'f', 1, false, 0x1p85);
     Tests.Expect("0.000000499999999999999977", "%.24f", 5e-7);
     Tests.Expect("0.000000000000000020000000", "%.24f", 2e-17);
     Tests.Expect("0.0000000100 100000000", "%.10f %.0f", 1e-8, 1e8);
@@ -734,7 +1047,8 @@ void TestStbExamples(TestCases &Tests)
     Tests.Expect("100,056,789", "%'.0f", 100056789.0);
     Tests.Expect("100,056,789.0", "%'.1f", 100056789.0);
     Tests.Expect("000,001,200,000", "%'015d", 1200000);
-    Tests.Expect("null", "%s", static_cast<char *>(nullptr));
+    Tests.Expect("(null)|(nu|  (null)", "%s|%.3s|%8s", static_cast<char *>(nullptr), static_cast<char *>(nullptr),
+                 static_cast<char *>(nullptr));
     Tests.Expect("123,4abc:", "%'x:", 0x1234abcu);
     Tests.Expect("100000000", "%b", 256u);
     Tests.Expect("0b10 0B11", "%#b %#B", 2u, 3u);
@@ -878,7 +1192,7 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("0|0|0|", "%llx|%#llX|%#.0llo|%.0llx", 0ULL, 0ULL, 0ULL, 0ULL);
         Tests.Expect("10000000,00000000,00000000,00000000,00000000,00000000,00000000,00000001",
                      "%'llb", 0x8000000000000001ULL);
-        Tests.Expect(std::string(sizeof(void *) * 2, '0'), "%#p", static_cast<void *>(nullptr));
+        Tests.Expect("(nullptr)|0x1a2b3c4d", "%#p|%#p", static_cast<void *>(nullptr), reinterpret_cast<void *>(uintptr_t(0x1a2b3c4d)));
     }
     if (Tests.WantsIssue(14))
     {
@@ -1611,10 +1925,9 @@ Statistics RunSweep(const Sweep &Work, Coverage Mode, unsigned Jobs)
 
 void PrintUsage()
 {
-    std::puts("Usage: StbSprintfTest [--strict] [--smoke | --vectors | --issue N | --full [float|double|hex|powers]] [--jobs N]\n"
+    std::puts("Usage: StbSprintfTest [--smoke | --vectors | --issue N | --full [float|double|hex|powers]] [--jobs N]\n"
               "  --issue   Run just the regressions for one GitHub issue.\n"
               "  Default: formatting cases and sampled numeric comparisons.\n"
-              "  --strict  Show and fail on known differences as well as unexpected results.\n"
               "  --smoke   Check the API and one exponent per numeric path.\n"
               "  --vectors Only the fixed extension, upstream, and third-party examples.\n"
               "  --full    Long sweeps; optional name selects just one sweep. Ctrl+C to stop.\n"
@@ -1632,11 +1945,7 @@ int main(int argc, char **argv)
     for (int Index = 1; Index < argc; ++Index)
     {
         const std::string Arg(argv[Index]);
-        if (Arg == "--strict")
-        {
-            Tests.bStrict = true;
-        }
-        else if (Arg == "--smoke" && Mode == Coverage::Sample)
+        if (Arg == "--smoke" && Mode == Coverage::Sample)
         {
             Mode = Coverage::Smoke;
         }
@@ -1719,18 +2028,19 @@ int main(int argc, char **argv)
     else if (Mode != Coverage::Smoke)
     {
         Tests.Run("stb extensions", TestExtensions);
+        Tests.Run("string slices", TestStringSlices);
         Tests.Run("C23 bit widths", TestBitWidths);
 #ifndef STB_SPRINTF_NOWIDE
         Tests.Run("wide text", TestWideText);
 #endif
+        Tests.Run("float edges", TestFloatEdges);
         Tests.Run("nothings/stb", TestStbExamples);
         Tests.Run("stb_sprintf issues", TestIssueCases);
         Tests.Run("libc-test", TestLibcCases);
         Tests.Run("mpaland/printf", TestPalandCases);
     }
-    std::printf("Formatting: %d checks, %d unexpected, %d known differences%s\n", Tests.Count, Tests.Failed,
-                Tests.Differences, Tests.Differences && !Tests.bStrict ? " (use --strict to list and fail)" : "");
-    const int FormattingErrors = Tests.Failed + (Tests.bStrict ? Tests.Differences : 0);
+    std::printf("Formatting: %d checks, %d unexpected\n", Tests.Count, Tests.Failed);
+    const int FormattingErrors = Tests.Failed;
     if (Mode == Coverage::Vectors)
     {
         return FormattingErrors ? 1 : 0;

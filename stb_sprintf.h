@@ -1,26 +1,38 @@
 // stb_sprintf - v2.00 - public domain snprintf() implementation
-// originally by Jeff Roberts / RAD Game Tools, 2015/10/20
-// http://github.com/nothings/stb
+// by Jeff Roberts   https://github.com/nothings/stb_sprintf
 //
-// allowed types:  sc uidBboXx p AaGgEeFf n
+// allowed types:  sc v uidBboXx p AaGgEeFf n
 // lengths      :  hh h l ll j z t L w8 w16 w32 w64 I64 I32 I
 //
 // Contributors:
 //    Fabian "ryg" Giesen (reformatting)
 //    github:aganm (attribute format)
 //
-// Contributors (bugfixes):
-//    github:d26435
-//    github:trex78
-//    github:account-login
-//    Jari Komppa (SI suffixes)
-//    Rohit Nirmal
-//    Marcin Wojdyr
-//    Leonard Ritter
-//    Stefano Zanotti
-//    Adam Allison
-//    Arvid Gerstmann
-//    Markus Kolb
+// Contributors (bugfixes): github:d26435, github:trex78,
+//    Jari Komppa (SI suffixes), Rohit Nirmal, Marcin Wojdyr,
+//    Leonard Ritter, Stefano Zanotti, Adam Allison, Arvid
+//    Gerstmann, Markus Kolb
+//
+// VERSION HISTORY:
+//    2.00  (2026-12)  Jeff Roberts
+//       New %e, %f and %g conversion using Russ Cox's unrounded scaling:
+//       rounds to nearest, ties to even, up to 18 significant digits.
+//       Speed improvements throughout, with SSE2 and NEON scanning.
+//       Wide text (%ls, %lc, %w16s, %w32s), written as UTF-8.
+//       String slices passed by value (%v, %lv, %w16v, %w32v).
+//       Accepts every C99 conversion, flag and length, plus %b and the
+//       w8, w16, w32 and w64 lengths from C23.
+//       Added stbsp_printf, size_t buffer counts and STB_SPRINTF_NOWIDE.
+//       Removed STB_SPRINTF_MSVC_MODE.
+//       Many bug fixes, with regression tests.
+//
+//    1.x   (2016 to 2021)
+//       Cleanup and reformatting by Fabian "ryg" Giesen (2017).
+//       SI and JEDEC suffixes by Jari Komppa.
+//       Format checking attribute by github:aganm.
+//       Bug fixes from the contributors listed above.
+//
+//    Initial version  (2015/10/20)  Jeff Roberts / RAD Game Tools
 //
 // LICENSE:
 //
@@ -33,8 +45,6 @@
 Single file sprintf replacement.
 
 Written by Jeff Roberts.
-
-Hereby placed in public domain.
 
 This is a full sprintf replacement that supports everything that
 the C runtime sprintfs support, including float/double, 64-bit integers,
@@ -59,10 +69,8 @@ need compiler runtime helpers for 64-bit integer arithmetic.
 Approximate sizes added to a minimal C program (MSVC x64, /O2 /MT):
 
                                             Code    Code + data
-  stbsp_sprintf only                     9.8 KiB       12.0 KiB
-  stbsp_sprintf w/ STB_SPRINTF_NOWIDE    8.7 KiB       10.7 KiB
-  stbsp_sprintf w/ STB_SPRINTF_NOFLOAT   6.1 KiB        6.9 KiB
-  stbsp_sprintf w/ both of those         5.0 KiB        5.6 KiB
+  stbsp_sprintf only                    10.0 KiB       12.2 KiB
+  stbsp_sprintf w/ no float or wide      5.1 KiB        5.8 KiB
   Static CRT sprintf only               25.3 KiB       29.7 KiB
 
 API:
@@ -113,12 +121,26 @@ If you don't need floating-point formatting, define STB_SPRINTF_NOFLOAT
 before including the implementation. This saves about 5 KiB of code
 and data in the MSVC build above.
 
+STRING SLICES:
+==============
+%v takes a stb_sprintf_stringslice by value and writes exactly count
+bytes starting at ptr, including any zero bytes. A function that returns
+a slice can be used directly as an argument:
+
+    stbsp_sprintf( buf, "(%d) voila: %v", num, slicefunc( str, 2, 8 ) );
+
+A precision limits the bytes written and a width pads them, as with %s.
+
+%lv, %w16v and %w32v take a stb_sprintf_wideslice, stb_sprintf_utf16slice
+or stb_sprintf_utf32slice. Their count is the number of elements, not
+bytes. The text is written as UTF-8, as described under WIDE TEXT.
+
 WIDE TEXT:
 ==========
 %ls takes a wchar_t const * and %lc takes a wint_t. The text is written
 as UTF-8. It is read as UTF-16 where wchar_t is 16 bits wide and as
-UTF-32 elsewhere. To name the encoding, use %w16s and %w16c for char16_t
-text, or %w32s and %w32c for char32_t text.
+UTF-32 elsewhere. To name the encoding specifically, use %w16s and %w16c
+for char16_t, or %w32s and %w32c for char32_t text.
 
 The width and precision count bytes of UTF-8, and a precision never
 splits a character. An unpaired surrogate or a value above U+10FFFF is
@@ -126,7 +148,7 @@ written as U+FFFD. The locale is not used.
 
 If you don't need wide text, define STB_SPRINTF_NOWIDE before including
 the implementation. This saves about 1.3 KiB of code and data in the
-MSVC build above. The wide conversions are then read as %s and %c.
+MSVC build above. The wide conversions are then read as %s, %c and %v.
 
 64-BIT INTS:
 ============
@@ -134,6 +156,11 @@ This library also supports 64-bit integers and you can use MSVC style or
 GCC style indicators (%I64d or %lld). It also supports the C99 lengths
 for intmax_t, size_t and ptrdiff_t (%jd, %zu and %td), and the C23
 lengths w8, w16, w32 and w64 for an integer of that many bits (%w64d).
+
+POINTERS:
+=========
+%p writes a pointer as %#x would, such as 0x1a2b3c4d. A null pointer is
+written as (nullptr), and a null string for %s as (null).
 
 EXTRAS:
 =======
@@ -245,6 +272,42 @@ pinned core, using the same 4096-call batches of sampled inputs.
 #define STB_SPRINTF_MIN 512 // how many characters per callback
 #endif
 typedef char *STBSP_SPRINTFCB(const char *buf, void *user, int len);
+
+// The argument of %v: 'count' bytes of text starting at 'ptr'. No terminator is needed.
+typedef struct
+{
+   char const *ptr;
+   size_t count;
+} stb_sprintf_stringslice;
+
+// In C, char16_t and char32_t are these unsigned types.
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSC_VER) && _MSC_VER >= 1900))
+#define STBSP__CHAR16 char16_t
+#define STBSP__CHAR32 char32_t
+#else
+#define STBSP__CHAR16 unsigned short
+#define STBSP__CHAR32 unsigned int
+#endif
+
+// The arguments of %lv, %w16v and %w32v: 'count' elements of wchar_t, UTF-16 or
+// UTF-32 text starting at 'ptr'. No terminator is needed.
+typedef struct
+{
+   wchar_t const *ptr;
+   size_t count;
+} stb_sprintf_wideslice;
+
+typedef struct
+{
+   STBSP__CHAR16 const *ptr;
+   size_t count;
+} stb_sprintf_utf16slice;
+
+typedef struct
+{
+   STBSP__CHAR32 const *ptr;
+   size_t count;
+} stb_sprintf_utf32slice;
 
 #ifndef STB_SPRINTF_DECORATE
 #define STB_SPRINTF_DECORATE(name) stbsp_##name // define this before including if you want to change the names
@@ -1109,14 +1172,15 @@ static STBSP__NOINLINE stbsp__uint32 stbsp__encode_utf8(char *Out, stbsp__uint32
 }
 
 // Convert whole characters to UTF-8 until 'room' bytes are used or the text ends.
-// 'unit' is the size of a code unit: 4 for UTF-32, 2 for UTF-16 or 1 for plain
-// bytes. Out needs space for three bytes more than 'room'. Returns the bytes
-// written and leaves *Src at the first character not converted.
-static STBSP__NOINLINE stbsp__uint32 stbsp__convert_wide(char *Out, char const **Src, unsigned unit, stbsp__uint32 room)
+// The text ends at 'end' and keeps any zeros, or with a null 'end' it ends at
+// its terminator. 'unit' is the size of a code unit: 4 for UTF-32, 2 for UTF-16
+// or 1 for plain bytes. Out needs space for three bytes more than 'room'.
+// Returns the bytes written and leaves *Src at the first character not converted.
+static STBSP__NOINLINE stbsp__uint32 stbsp__convert_wide(char *Out, char const **Src, char const *end, unsigned unit, stbsp__uint32 room)
 {
    char const *src = *Src;
    stbsp__uint32 total = 0;
-   while (total < room)
+   while (total < room && src != end)
    {
       char const *next = src + unit;
       stbsp__uint32 c, count;
@@ -1129,9 +1193,9 @@ static STBSP__NOINLINE stbsp__uint32 stbsp__convert_wide(char *Out, char const *
          unsigned short first, second;
          stbsp__copy_fixed(&first, src, 2);
          c = first;
-         if ((c & 0xfc00) == 0xd800)
+         if ((c & 0xfc00) == 0xd800 && next != end)
          {
-            // The terminator, at least, follows a leading surrogate.
+            // The terminator, at least, follows a leading surrogate in a string.
             stbsp__copy_fixed(&second, next, 2);
             if ((second & 0xfc00) == 0xdc00)
             {
@@ -1144,7 +1208,7 @@ static STBSP__NOINLINE stbsp__uint32 stbsp__convert_wide(char *Out, char const *
       {
          c = (unsigned char)src[0];
       }
-      if (!c)
+      if (!c && !end)
       {
          break;
       }
@@ -1164,13 +1228,16 @@ static STBSP__NOINLINE stbsp__uint32 stbsp__convert_wide(char *Out, char const *
 // STBSP__WIDE_UNIT up hold the size of a code unit: 2 for UTF-16 or 4 for UTF-32.
 // The precision limits the bytes of UTF-8 and never splits a character. A zero
 // unit size selects a single character, with its code point in place of the
-// precision. It is written even when it is zero.
+// precision. It is written even when it is zero. With STBSP__WIDE_SLICE, 'text'
+// is the address of a wide slice.
 #define STBSP__WIDE_UNIT 0x10000
+#define STBSP__WIDE_SLICE 0x8000
 static STBSP__NOINLINE char *stbsp__write_wide(StbspOutput *Output, char *Out, char const *text, stbsp__uint32 fl, int fw, int pr)
 {
    char utf8[64];
    stbsp__uint32 const most = sizeof(utf8) - 3;
    unsigned unit = fl / STBSP__WIDE_UNIT;
+   char const *end = 0;
    stbsp__uint32 total = 0;
    stbsp__uint32 count;
    if (!unit)
@@ -1181,15 +1248,22 @@ static STBSP__NOINLINE char *stbsp__write_wide(StbspOutput *Output, char *Out, c
    {
       stbsp__uint32 const limit = pr < 0 ? ~0u : (stbsp__uint32)pr;
       char const *src;
-      if (!text)
+      if (fl & STBSP__WIDE_SLICE)
       {
-         text = "null";
+         stb_sprintf_wideslice const *const slice = (stb_sprintf_wideslice const *)(void const *)text;
+         // A null pointer has no elements to step over.
+         text = (char const *)slice->ptr;
+         end = slice->count ? text + slice->count * unit : text;
+      }
+      else if (!text)
+      {
+         text = "(null)";
          unit = 1;
       }
       src = text;
       do
       {
-         count = stbsp__convert_wide(utf8, &src, unit, limit - total < most ? limit - total : most);
+         count = stbsp__convert_wide(utf8, &src, end, unit, limit - total < most ? limit - total : most);
          total += count;
       } while (count);
    }
@@ -1206,7 +1280,7 @@ static STBSP__NOINLINE char *stbsp__write_wide(StbspOutput *Output, char *Out, c
       count = total;
       if (unit)
       {
-         count = stbsp__convert_wide(utf8, &text, unit, total < most ? total : most);
+         count = stbsp__convert_wide(utf8, &text, end, unit, total < most ? total : most);
          if (!count)
          {
             break;
@@ -1377,7 +1451,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             ++f;
          }
 #ifndef STB_SPRINTF_NOWIDE
-         else if (f[0] == 's' || f[0] == 'c')
+         else if (f[0] == 's' || f[0] == 'c' || f[0] == 'v')
          {
             goto wide_text;
          }
@@ -1400,8 +1474,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             fl |= (f[1] == '1') ? STBSP__HALFWIDTH : 0;
             f += 3;
 #ifndef STB_SPRINTF_NOWIDE
-            // Before s or c, they name the encoding of wide text.
-            if (f[0] == 's' || f[0] == 'c')
+            // Before s, c or v, they name the encoding of wide text.
+            if (f[0] == 's' || f[0] == 'c' || f[0] == 'v')
             {
                goto wide_text;
             }
@@ -1419,7 +1493,16 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          else
          {
             fl |= (length[0] == 'l' ? (stbsp__uint32)sizeof(wchar_t) : (length[1] == '1' ? 2u : 4u)) * STBSP__WIDE_UNIT;
-            bf = stbsp__write_wide(&output, bf, (char const *)va_arg(va, void *), fl, fw, pr);
+            if (f[0] == 'v')
+            {
+               // The three wide slice types differ only in the type that 'ptr' points to.
+               stb_sprintf_wideslice const slice = va_arg(va, stb_sprintf_wideslice);
+               bf = stbsp__write_wide(&output, bf, (char const *)&slice, fl | STBSP__WIDE_SLICE, fw, pr);
+            }
+            else
+            {
+               bf = stbsp__write_wide(&output, bf, (char const *)va_arg(va, void *), fl, fw, pr);
+            }
          }
          if (!bf)
          {
@@ -1489,11 +1572,28 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          l = 1;
          goto text;
 
+      case 'v':
+      {
+         // A slice gives its own length, so there is no scan and zero bytes are kept.
+         stb_sprintf_stringslice const slice = va_arg(va, stb_sprintf_stringslice);
+         s = (char *)slice.ptr;
+         l = (stbsp__uint32)slice.count;
+         if (l != slice.count)
+         {
+            l = ~0u;
+         }
+         if (pr >= 0 && l > (stbsp__uint32)pr)
+         {
+            l = (stbsp__uint32)pr;
+         }
+         goto text;
+      }
+
       case 's':
          // get the string
          s = va_arg(va, char *);
          if (s == 0)
-            s = (char *)"null";
+            s = (char *)"(null)";
          // get the length, limited to desired precision
          // always limit to ~0u chars since our counts are 32b
          l = stbsp__strlen_limited(s, (pr >= 0) ? (stbsp__uint32)pr : ~0u);
@@ -1774,7 +1874,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          digits_per_group = 3;
          goto radixnum;
       case 'p':
-         pr = sizeof(void *) * 2;
+         // A pointer is written as %#x writes it.
+         fl |= STBSP__LEADING_0X;
          // fall through
       case 'X':
       case 'x':
@@ -1784,6 +1885,13 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          if (f[0] == 'p')
          {
             n64 = (stbsp__uintptr)va_arg(va, void *);
+            if (!n64)
+            {
+               // A null pointer is written as text, which a precision can shorten.
+               s = (char *)"(nullptr)";
+               l = (pr >= 0 && pr < 9) ? (stbsp__uint32)pr : 9;
+               goto text;
+            }
          }
          else if (fl & STBSP__INTMAX)
          {
@@ -2006,6 +2114,7 @@ done:
 #undef STBSP__HEX_BLOCK
 #undef STBSP__NUMSZ
 #undef STBSP__WIDE_UNIT
+#undef STBSP__WIDE_SLICE
 #undef STBSP__NO_UNROLL_LOOP_START
 #undef stbsp__emit
 

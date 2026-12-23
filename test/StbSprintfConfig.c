@@ -129,13 +129,36 @@ static int check_number_buffer(void)
     return 0;
 }
 
+static stb_sprintf_stringslice make_slice(char const *Text, size_t Count)
+{
+    stb_sprintf_stringslice Slice;
+    Slice.ptr = Text;
+    Slice.count = Count;
+    return Slice;
+}
+
+static int check_slices(void)
+{
+    static const char Expected[] = "(7) voila: slice|   xy:42";
+    char Text[sizeof(Expected)];
+    if (stbsp_snprintf(Text, sizeof(Text), "(%d) voila: %v|%5.2v:%d", 7, make_slice("slice of text", 5),
+                       make_slice("xyz", 3), 42) != (int)sizeof(Expected) - 1 ||
+        memcmp(Text, Expected, sizeof(Expected)) != 0)
+    {
+        fputs("String slice arguments failed\n", stderr);
+        return 1;
+    }
+    puts("string slices: struct arguments by value OK");
+    return 0;
+}
+
 static int check_wide_text(void)
 {
 #ifdef STB_SPRINTF_NOWIDE
     // The wide forms read a char string or a char, and the arguments after them stay in step.
     char Narrow[32];
-    if (stbsp_sprintf(Narrow, "%w32c%w16s|%ls|%lc:%d", 'x', "y", "narrow", 'z', 42) != 14 ||
-        strcmp(Narrow, "xy|narrow|z:42") != 0)
+    if (stbsp_sprintf(Narrow, "%w32c%w16s|%ls|%lc|%lv:%d", 'x', "y", "narrow", 'z', make_slice("slice", 2), 42) != 17 ||
+        strcmp(Narrow, "xy|narrow|z|sl:42") != 0)
     {
         fputs("Wide forms without wide text failed\n", stderr);
         return 1;
@@ -153,6 +176,19 @@ static int check_wide_text(void)
     {
         fputs("Wide text conversion failed\n", stderr);
         return 1;
+    }
+    {
+        // A wide slice counts elements: one for the last character in UTF-32 and two in UTF-16.
+        static const wchar_t Wide[] = L"a\u20ac\U0001F600";
+        stb_sprintf_wideslice Slice;
+        Slice.ptr = Wide;
+        Slice.count = sizeof(Wide) / sizeof(Wide[0]) - 1;
+        if (stbsp_snprintf(Text, sizeof(Expected), "%lv|%.4lv:%d", Slice, Slice, 42) != 16 ||
+            memcmp(Text, "a\xe2\x82\xac\xf0\x9f\x98\x80|a\xe2\x82\xac:42", 17) != 0)
+        {
+            fputs("Wide slice conversion failed\n", stderr);
+            return 1;
+        }
     }
     printf("wide text: %u-bit wchar_t OK\n", (unsigned)sizeof(wchar_t) * 8);
     return 0;
@@ -173,6 +209,6 @@ static int check_stdout(void)
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    return check_string_copies() || check_restricted_buffers() || check_grouped_formats() || check_number_buffer() || check_wide_text() ||
+    return check_string_copies() || check_restricted_buffers() || check_grouped_formats() || check_number_buffer() || check_slices() || check_wide_text() ||
            check_stdout();
 }
