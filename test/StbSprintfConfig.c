@@ -1,7 +1,7 @@
 // Standalone C checks for targets without a C++ runtime.
 // cc -O3 -std=c99 -fsanitize=alignment -fno-sanitize-recover=alignment StbSprintfConfig.c
 // gcc -Wall -Wextra -pedantic-errors -Werror=format StbSprintfConfig.c
-// gcc -O2 -Werror -Wstack-usage=384 -DSTB_SPRINTF_NOFLOAT -DSTB_SPRINTF_MIN=4 StbSprintfConfig.c
+// gcc -O2 -Werror -Wstack-usage=384 -DSTB_SPRINTF_NOFLOAT -DSTB_SPRINTF_NOWIDE -DSTB_SPRINTF_MIN=4 StbSprintfConfig.c
 #define STB_SPRINTF_NO_FORMAT_CHECK
 #ifndef STB_SPRINTF_MIN
 #define STB_SPRINTF_MIN 7
@@ -123,6 +123,35 @@ static int check_number_buffer(void)
     return 0;
 }
 
+static int check_wide_text(void)
+{
+#ifdef STB_SPRINTF_NOWIDE
+    // %ls and %lc read a char string and a char, and the arguments after them stay in step.
+    char Narrow[32];
+    if (stbsp_sprintf(Narrow, "%ls|%lc:%d", "narrow", 'z', 42) != 11 || strcmp(Narrow, "narrow|z:42") != 0)
+    {
+        fputs("%ls and %lc without wide text failed\n", stderr);
+        return 1;
+    }
+    puts("wide text: omitted, %ls and %lc read as %s and %c OK");
+    return 0;
+#else
+    // wchar_t holds UTF-16 on Windows and UTF-32 elsewhere. Both must give the same UTF-8.
+    static const char Expected[] = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80|\xe2\x82\xac|  \xe2\x82\xac|\xf0\x9f\x98\x80";
+    char Text[sizeof(Expected) + 1];
+    Text[sizeof(Expected)] = '~';
+    if (stbsp_snprintf(Text, sizeof(Expected), "%ls|%lc|%5.4ls|%.6ls", L"a\u00e9\u20ac\U0001F600", L'\u20ac',
+                       L"\u20ac\u20ac", L"\U0001F600\u20ac") != (int)sizeof(Expected) - 1 ||
+        memcmp(Text, Expected, sizeof(Expected)) != 0 || Text[sizeof(Expected)] != '~')
+    {
+        fputs("Wide text conversion failed\n", stderr);
+        return 1;
+    }
+    printf("wide text: %u-bit wchar_t OK\n", (unsigned)sizeof(wchar_t) * 8);
+    return 0;
+#endif
+}
+
 static int check_stdout(void)
 {
     int const written = stbsp_printf("printf: %s %c%c\n", "chunked output", 'O', 'K');
@@ -137,5 +166,6 @@ static int check_stdout(void)
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    return check_string_copies() || check_restricted_buffers() || check_grouped_formats() || check_number_buffer() || check_stdout();
+    return check_string_copies() || check_restricted_buffers() || check_grouped_formats() || check_number_buffer() || check_wide_text() ||
+           check_stdout();
 }

@@ -574,6 +574,84 @@ void TestRounding(TestCases &Tests)
     Tests.Compare("%#030.16a", 0.1234567123456);
 }
 
+#ifndef STB_SPRINTF_NOWIDE
+// %ls reads wchar_t text. %w16s and %w32s read UTF-16 and UTF-32 on every platform.
+void TestWideText(TestCases &Tests)
+{
+    std::string const Acute = "\xc3\xa9";
+    std::string const Euro = "\xe2\x82\xac";
+    std::string const Grin = "\xf0\x9f\x98\x80";
+    std::string const Replacement = "\xef\xbf\xbd";
+    std::string const Mixed = "h" + Acute + "llo " + Euro + " " + Grin;
+    Tests.Expect(Mixed + "|" + Mixed + "|" + Mixed, "%ls|%w16s|%w32s", L"h\u00e9llo \u20ac \U0001F600",
+                 u"h\u00e9llo \u20ac \U0001F600", U"h\u00e9llo \u20ac \U0001F600");
+    Tests.Expect("wide:7:x", "%ls:%d:%c", L"wide", 7, 'x');
+    Tests.Expect("     " + Euro + "|" + Euro + "     |00000" + Euro, "%8w16s|%-8w16s|%08w32s",
+                 u"\u20ac", u"\u20ac", U"\u20ac");
+
+    // A precision counts bytes and stops before a character that does not fit.
+    Tests.Expect("a" + Euro + "|a|a  ||" + Grin, "%.4w16s|%.3w16s|%-3.2w32s|%.0ls|%.7w16s",
+                 u"a\u20ac\u20ac", u"a\u20ac\u20ac", U"a\u20ac", L"abc", u"\U0001F600\U0001F600");
+    // The array needs no terminator when the precision is reached first.
+    char16_t const Open[] = { u'a', u'b', u'c' };
+    char32_t const OpenWide[] = { U'a', U'b', U'c' };
+    Tests.Expect("abc|abc", "%.3w16s|%.3w32s", Open, OpenWide);
+
+    char16_t const Unpaired[] = { 0xd83d, u'a', 0xde00, 0xd83d, 0xde00, 0xd83d, 0 };
+    Tests.Expect(Replacement + "a" + Replacement + Grin + Replacement, "%w16s", Unpaired);
+    char32_t const Invalid[] = { 0x110000, 0xd800, U'A', 0x10ffff, 0xffffffffu, 0 };
+    Tests.Expect(Replacement + Replacement + "A\xf4\x8f\xbf\xbf" + Replacement, "%w32s", Invalid);
+
+    Tests.Expect("x|" + Acute + "|" + Grin + "|" + Replacement + "|    " + Euro + "|" + Euro + "  ",
+                 "%lc|%w16c|%w32c|%w16c|%7w32c|%-5w16c", L'x', u'\u00e9', U'\U0001F600', 0xd83d, U'\u20ac', u'\u20ac');
+    Tests.Expect(std::string("a\0b", 3), "a%lcb", 0);
+    Tests.Expect("null|nu|null", "%ls|%.2w16s|%w32s", static_cast<wchar_t *>(nullptr),
+                 static_cast<char16_t *>(nullptr), static_cast<char32_t *>(nullptr));
+
+    // Shift each character size across the conversion batches and the callback chunks.
+    for (int Lead = 0; Lead < 8; ++Lead)
+    {
+        std::u16string Wide(Lead, u'x');
+        std::u32string Wider(Lead, U'x');
+        std::vector<std::string> Pieces(Lead, "x");
+        std::string Expected(Lead, 'x');
+        for (int Index = 0; Index < 40; ++Index)
+        {
+            Wide += u"\u00e9\u20ac\U0001F600z";
+            Wider += U"\u00e9\u20ac\U0001F600z";
+            for (std::string const &Piece : { Acute, Euro, Grin, std::string("z") })
+            {
+                Pieces.push_back(Piece);
+                Expected += Piece;
+            }
+        }
+        Tests.Expect(Expected + "|" + Expected, "%w16s|%w32s", Wide.c_str(), Wider.c_str());
+        for (int Limit = 0; Limit <= 90; ++Limit)
+        {
+            std::string Kept;
+            for (std::string const &Piece : Pieces)
+            {
+                if (Kept.size() + Piece.size() > static_cast<size_t>(Limit))
+                {
+                    break;
+                }
+                Kept += Piece;
+            }
+            std::string const Padding(Limit + 2 - Kept.size(), ' ');
+            Tests.Expect(Kept + "!" + Padding + Kept + "|" + Kept + Padding, "%.*w16s!%*.*w32s|%-*.*w16s", Limit, Wide.c_str(),
+                         Limit + 2, Limit, Wider.c_str(), Limit + 2, Limit, Wide.c_str());
+        }
+    }
+
+    // A stopped callback must not reach the following %n from the padding or from the text.
+    std::u16string const Long(3 * STB_SPRINTF_MIN + 5, u'a');
+    int After = -1;
+    Tests.ExpectFirstChunk(std::string(STB_SPRINTF_MIN, 'a'), "%w16s%n", Long.c_str(), &After);
+    Tests.ExpectFirstChunk(std::string(STB_SPRINTF_MIN, ' '), "%*w16s%n", STB_SPRINTF_MIN + 5, u"z", &After);
+    Tests.Require(After == -1, "early stop inside wide text");
+}
+#endif
+
 // nothings/stb tests/test_sprintf.c (public domain or MIT). The mixed-argument
 // checks also exercise the argument list as it crosses a callback boundary.
 void TestStbExamples(TestCases &Tests)
@@ -1620,6 +1698,9 @@ int main(int argc, char **argv)
     else if (Mode != Coverage::Smoke)
     {
         Tests.Run("stb extensions", TestExtensions);
+#ifndef STB_SPRINTF_NOWIDE
+        Tests.Run("wide text", TestWideText);
+#endif
         Tests.Run("nothings/stb", TestStbExamples);
         Tests.Run("stb_sprintf issues", TestIssueCases);
         Tests.Run("libc-test", TestLibcCases);

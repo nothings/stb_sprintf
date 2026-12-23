@@ -3,7 +3,7 @@
 // http://github.com/nothings/stb
 //
 // allowed types:  sc uidBboXx p AaGgEeFf n
-// lengths      :  hh h l ll j z t L I64 I32 I
+// lengths      :  hh h l ll j z t L I64 I32 I, and w16 w32 with s and c
 //
 // Contributors:
 //    Fabian "ryg" Giesen (reformatting)
@@ -59,8 +59,10 @@ need compiler runtime helpers for 64-bit integer arithmetic.
 Approximate sizes added to a minimal C program (MSVC x64, /O2 /MT):
 
                                             Code    Code + data
-  stbsp_sprintf only                     8.5 KiB       10.5 KiB
-  stbsp_sprintf w/ STB_SPRINTF_NOFLOAT   4.7 KiB        5.3 KiB
+  stbsp_sprintf only                     9.8 KiB       11.9 KiB
+  stbsp_sprintf w/ STB_SPRINTF_NOWIDE    8.6 KiB       10.6 KiB
+  stbsp_sprintf w/ STB_SPRINTF_NOFLOAT   6.0 KiB        6.8 KiB
+  stbsp_sprintf w/ both of those         4.9 KiB        5.5 KiB
   Static CRT sprintf only               25.3 KiB       29.7 KiB
 
 API:
@@ -110,6 +112,22 @@ zeros and rounds ties to even.
 If you don't need floating-point formatting, define STB_SPRINTF_NOFLOAT
 before including the implementation. This saves about 5 KiB of code
 and data in the MSVC build above.
+
+WIDE TEXT:
+==========
+%ls takes a wchar_t const * and %lc takes a wint_t. The text is written
+as UTF-8. It is read as UTF-16 where wchar_t is 16 bits wide and as
+UTF-32 elsewhere. To name the encoding, use %w16s and %w16c for char16_t
+text, or %w32s and %w32c for char32_t text.
+
+The width and precision count bytes of UTF-8, and a precision never
+splits a character. An unpaired surrogate or a value above U+10FFFF is
+written as U+FFFD. The locale is not used.
+
+If you don't need wide text, define STB_SPRINTF_NOWIDE before including
+the implementation. This saves about 1.3 KiB of code and data in the
+MSVC build above. %ls and %lc are then read as %s and %c, and the w16
+and w32 lengths are not recognized.
 
 64-BIT INTS:
 ============
@@ -1062,6 +1080,148 @@ static char *stbsp__write_span(StbspOutput *Output, char *Out, char const *src, 
    return stbsp__copy_chunk(Out, src, count);
 }
 
+#ifndef STB_SPRINTF_NOWIDE
+// Write a code point as 1 to 4 bytes of UTF-8 and return the count.
+// A surrogate or a value above U+10FFFF becomes U+FFFD.
+static STBSP__NOINLINE stbsp__uint32 stbsp__encode_utf8(char *Out, stbsp__uint32 c)
+{
+   stbsp__uint32 count, i;
+   if (c < 0x80)
+   {
+      Out[0] = (char)c;
+      return 1;
+   }
+   if (c > 0x10ffff || (c & 0xfffff800) == 0xd800)
+   {
+      c = 0xfffd;
+   }
+   count = c < 0x800 ? 2 : (c < 0x10000 ? 3 : 4);
+   // Each trailing byte holds six bits. The first byte has a high bit set for each byte.
+   STBSP__NO_UNROLL_LOOP_START
+   for (i = count - 1; i; --i)
+   {
+      Out[i] = (char)(0x80 | (c & 63));
+      c >>= 6;
+   }
+   Out[0] = (char)((0xf00 >> count) | c);
+   return count;
+}
+
+// Convert whole characters to UTF-8 until 'room' bytes are used or the text ends.
+// 'unit' is the size of a code unit: 4 for UTF-32, 2 for UTF-16 or 1 for plain
+// bytes. Out needs space for three bytes more than 'room'. Returns the bytes
+// written and leaves *Src at the first character not converted.
+static STBSP__NOINLINE stbsp__uint32 stbsp__convert_wide(char *Out, char const **Src, unsigned unit, stbsp__uint32 room)
+{
+   char const *src = *Src;
+   stbsp__uint32 total = 0;
+   while (total < room)
+   {
+      char const *next = src + unit;
+      stbsp__uint32 c, count;
+      if (unit == 4)
+      {
+         stbsp__copy_fixed(&c, src, 4);
+      }
+      else if (unit == 2)
+      {
+         unsigned short first, second;
+         stbsp__copy_fixed(&first, src, 2);
+         c = first;
+         if ((c & 0xfc00) == 0xd800)
+         {
+            // The terminator, at least, follows a leading surrogate.
+            stbsp__copy_fixed(&second, next, 2);
+            if ((second & 0xfc00) == 0xdc00)
+            {
+               c = 0x10000 + ((c - 0xd800) << 10) + (second - 0xdc00u);
+               next += 2;
+            }
+         }
+      }
+      else
+      {
+         c = (unsigned char)src[0];
+      }
+      if (!c)
+      {
+         break;
+      }
+      count = stbsp__encode_utf8(Out + total, c);
+      if (count > room - total)
+      {
+         break;
+      }
+      total += count;
+      src = next;
+   }
+   *Src = src;
+   return total;
+}
+
+// Convert wide text to UTF-8 and pad it to the field width. The bits of 'fl' from
+// STBSP__WIDE_UNIT up hold the size of a code unit: 2 for UTF-16 or 4 for UTF-32.
+// The precision limits the bytes of UTF-8 and never splits a character. A zero
+// unit size selects a single character, with its code point in place of the
+// precision. It is written even when it is zero.
+#define STBSP__WIDE_UNIT 0x10000
+static STBSP__NOINLINE char *stbsp__write_wide(StbspOutput *Output, char *Out, char const *text, stbsp__uint32 fl, int fw, int pr)
+{
+   char utf8[64];
+   stbsp__uint32 const most = sizeof(utf8) - 3;
+   unsigned unit = fl / STBSP__WIDE_UNIT;
+   stbsp__uint32 total = 0;
+   stbsp__uint32 count;
+   if (!unit)
+   {
+      total = stbsp__encode_utf8(utf8, (stbsp__uint32)pr);
+   }
+   else
+   {
+      stbsp__uint32 const limit = pr < 0 ? ~0u : (stbsp__uint32)pr;
+      char const *src;
+      if (!text)
+      {
+         text = "null";
+         unit = 1;
+      }
+      src = text;
+      do
+      {
+         count = stbsp__convert_wide(utf8, &src, unit, limit - total < most ? limit - total : most);
+         total += count;
+      } while (count);
+   }
+
+   fw = (stbsp__uint32)fw > total ? fw - (int)total : 0;
+   if (!(fl & STBSP__LEFTJUST))
+   {
+      Out = stbsp__write_padding(Output, Out, (fl & STBSP__LEADINGZERO) ? '0' : ' ', fw, 1);
+      fw = 0;
+   }
+   // Convert a string again in batches. The same characters add up to the same total.
+   while (Out && total)
+   {
+      count = total;
+      if (unit)
+      {
+         count = stbsp__convert_wide(utf8, &text, unit, total < most ? total : most);
+         if (!count)
+         {
+            break;
+         }
+      }
+      Out = stbsp__write_span(Output, Out, utf8, count, count == total);
+      total -= count;
+   }
+   if (Out)
+   {
+      Out = stbsp__write_padding(Output, Out, ' ', fw, 1);
+   }
+   return Out;
+}
+#endif
+
 STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback, void *user, char * STBSP__RESTRICT buf, char const * STBSP__RESTRICT fmt, va_list va)
 {
    // Index by the format byte minus space. '$' advances a level on each occurrence.
@@ -1210,11 +1370,45 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       case 'l':
          fl |= ((sizeof(long) == 8) ? STBSP__INTMAX : 0);
          ++f;
-         if (f[0] == 'l') {
+         if (f[0] == 'l')
+         {
             fl |= STBSP__INTMAX;
             ++f;
          }
+#ifndef STB_SPRINTF_NOWIDE
+         else if (f[0] == 's' || f[0] == 'c')
+         {
+            goto wide_text;
+         }
+#endif
          break;
+#ifndef STB_SPRINTF_NOWIDE
+      case 'w':
+         // "w16" and "w32" name the encoding of wide text.
+         if (!(((f[1] == '1' && f[2] == '6') || (f[1] == '3' && f[2] == '2')) && (f[3] == 's' || f[3] == 'c')))
+         {
+            break;
+         }
+         f += 3;
+      wide_text:
+         // %ls and %lc also arrive here. Wide text is written by its own function.
+         if (f[0] == 'c')
+         {
+            // The code point of a single character takes the place of the precision.
+            bf = stbsp__write_wide(&output, bf, 0, fl, fw, va_arg(va, int));
+         }
+         else
+         {
+            fl |= (length[0] == 'l' ? (stbsp__uint32)sizeof(wchar_t) : (length[1] == '1' ? 2u : 4u)) * STBSP__WIDE_UNIT;
+            bf = stbsp__write_wide(&output, bf, (char const *)va_arg(va, void *), fl, fw, pr);
+         }
+         if (!bf)
+         {
+            goto done;
+         }
+         ++f;
+         continue;
+#endif
       case 'j':
          fl |= STBSP__INTMAX;
          ++f;
@@ -1792,6 +1986,7 @@ done:
 #undef STBSP__NOINLINE
 #undef STBSP__HEX_BLOCK
 #undef STBSP__NUMSZ
+#undef STBSP__WIDE_UNIT
 #undef STBSP__NO_UNROLL_LOOP_START
 #undef stbsp__emit
 
