@@ -8,6 +8,7 @@
 #endif
 #include "../stb_sprintf.h"
 #define STB_SPRINTF_IMPLEMENTATION
+#define STB_SPRINTF_STDIO_IMPLEMENTATION
 #include "../stb_sprintf.h"
 
 #include <stdio.h>
@@ -122,8 +123,19 @@ static int check_number_buffer(void)
     return 0;
 }
 
+static int check_stdout(void)
+{
+    int const written = stbsp_printf("printf: %s %c%c\n", "chunked output", 'O', 'K');
+    if (written != (int)sizeof("printf: chunked output OK\n") - 1 || stbsp_printf("%s", "") != 0)
+    {
+        fputs("Incorrect printf return count\n", stderr);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    return check_string_copies() || check_restricted_buffers() || check_grouped_formats() || check_number_buffer();
+    return check_string_copies() || check_restricted_buffers() || check_grouped_formats() || check_number_buffer() || check_stdout();
 }

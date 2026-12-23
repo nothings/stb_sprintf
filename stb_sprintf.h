@@ -1,9 +1,9 @@
-// stb_sprintf - v1.10 - public domain snprintf() implementation
+// stb_sprintf - v2.00 - public domain snprintf() implementation
 // originally by Jeff Roberts / RAD Game Tools, 2015/10/20
 // http://github.com/nothings/stb
 //
 // allowed types:  sc uidBboXx p AaGgEeFf n
-// lengths      :  hh h ll j z t I64 I32 I
+// lengths      :  hh h l ll j z t L I64 I32 I
 //
 // Contributors:
 //    Fabian "ryg" Giesen (reformatting)
@@ -32,7 +32,8 @@
 /*
 Single file sprintf replacement.
 
-Originally written by Jeff Roberts at RAD Game Tools - 2015/10/20.
+Written by Jeff Roberts.
+
 Hereby placed in public domain.
 
 This is a full sprintf replacement that supports everything that
@@ -55,9 +56,12 @@ it from a C or C++ file and define STB_SPRINTF_IMPLEMENTATION first.
 The formatter uses stdarg macros and fixed-size copies. Some targets
 need compiler runtime helpers for 64-bit integer arithmetic.
 
-It compiles to roughly 8K with float support, and 4K without.
-As a comparison, when using MSVC static libs, calling sprintf drags
-in 16K.
+Approximate sizes added to a minimal C program (MSVC x64, /O2 /MT):
+
+                                            Code    Code + data
+  stbsp_sprintf only                     8.5 KiB       10.5 KiB
+  stbsp_sprintf w/ STB_SPRINTF_NOFLOAT   4.7 KiB        5.3 KiB
+  Static CRT sprintf only               25.3 KiB       29.7 KiB
 
 API:
 ====
@@ -65,19 +69,25 @@ int stbsp_sprintf( char * buf, char const * fmt, ... )
 int stbsp_snprintf( char * buf, size_t count, char const * fmt, ... )
   count includes the terminator. A zero count only measures the formatted
   length and permits a null destination. A nonzero count terminates the output.
+  Literal widths and precisions larger than INT_MAX are treated as INT_MAX.
 
 int stbsp_vsprintf( char * buf, char const * fmt, va_list va )
 int stbsp_vsnprintf( char * buf, size_t count, char const * fmt, va_list va )
   The va_list forms use the same capacity and return conventions. The return
   value excludes the terminator and counts even the characters that did not fit.
 
+int stbsp_printf( char const * fmt, ... )
+  To enable this optional function, define STB_SPRINTF_STDIO_IMPLEMENTATION
+  alongside STB_SPRINTF_IMPLEMENTATION, or in a separate file with the same
+  STB_SPRINTF_MIN. It writes to stdout using one STB_SPRINTF_MIN-byte stack
+  buffer (512 bytes by default) and returns the character count or -1 on
+  error. The normal buffering of stdout applies.
+
 int stbsp_vsprintfcb( STBSP_SPRINTFCB * callback, void * user, char * buf, char const * fmt, va_list va )
     typedef char * STBSP_SPRINTFCB( char const * buf, void * user, int len );
-  Convert into a buffer, calling back every STB_SPRINTF_MIN chars.
-  Your callback can then copy the chars out, print them or whatever.
-  This function is actually the workhorse for everything else.
-  The buffer you pass in must hold at least STB_SPRINTF_MIN characters.
-    // you return the next buffer to use or 0 to stop converting
+  Supply a buffer of at least STB_SPRINTF_MIN bytes. Your callback receives
+  1 to STB_SPRINTF_MIN bytes at a time, without a terminator. Return the next
+  buffer to use or 0 to stop converting.
 
 void stbsp_set_separators( char comma, char period )
   Set the comma and period characters to use.
@@ -90,14 +100,22 @@ places are filled with zeros, not the full decimal expansion. Use %.17g
 to round-trip a finite IEEE double through a correctly rounded parser.
 The default %g precision is six significant digits.
 
-If you don't need float or doubles at all, define STB_SPRINTF_NOFLOAT
-and you'll save 4K of code space.
+The L length is accepted, but its argument is read as a double. Cast a
+long double argument to double where long double is a wider type.
+
+For %a and %A, omit the precision to print only the hexadecimal fraction
+digits needed for an exact result. An explicit precision keeps trailing
+zeros and rounds ties to even.
+
+If you don't need floating-point formatting, define STB_SPRINTF_NOFLOAT
+before including the implementation. This saves about 5 KiB of code
+and data in the MSVC build above.
 
 64-BIT INTS:
 ============
 This library also supports 64-bit integers and you can use MSVC style or
-GCC style indicators (%I64d or %lld).  It supports the C99 specifiers
-for size_t and ptr_diff_t (%jd %zd) as well.
+GCC style indicators (%I64d or %lld). It also supports the C99 lengths
+for intmax_t, size_t and ptrdiff_t (%jd, %zu and %td).
 
 EXTRAS:
 =======
@@ -107,38 +125,65 @@ would print 12,345.
 
 Compilers that check printf formats may warn about extensions such as '
 and $. Define STB_SPRINTF_NO_FORMAT_CHECK before the first include to
-omit the printf attribute on stbsp_sprintf and stbsp_snprintf.
+omit the printf attribute on stbsp_sprintf, stbsp_snprintf and stbsp_printf.
 
-For integers and floats, you can use a "$" specifier and the number
-will be converted to float and then divided to get kilo, mega, giga or
-tera and then printed, so "%$d" 1000 is "1.0 k", "%$.2d" 2536000 is
-"2.53 M", etc. For byte values, use two $:s, like "%$$d" to turn
-2536000 to "2.42 Mi". If you prefer JEDEC suffixes to SI ones, use three
-$:s: "%$$$d" -> "2.42 M". To remove the space between the number and the
-suffix, add "_" specifier: "%_$d" -> "2.53M".
+For decimal integers and %f, use "$" to scale by powers of 1000, or
+"$$" to scale by powers of 1024. "$$$" uses 1024 with JEDEC suffixes.
+Integers below the first unit print without a fraction. Scaled integers
+use one decimal place by default: "%$d" prints 1000 as "1.0 k".
+For 2536000, "%$.2d" prints "2.54 M", "%$$.2d" prints "2.42 Mi" and
+"%$$$.2d" prints "2.42 M". Add "_" to omit the space: "%_$d" prints "2.5M".
 
 In addition to octal and hexadecimal conversions, you can print
-integers in binary: "%b" for 256 would print 100.
+integers in binary: "%b" for 256 would print 100000000.
 
-PERFORMANCE vs MSVC 2008 32-/64-bit (GCC is even slower than MSVC):
-===================================================================
-"%d" across all 32-bit ints (4.8x/4.0x faster than 32-/64-bit MSVC)
-"%24d" across all 32-bit ints (4.5x/4.2x faster)
-"%x" across all 32-bit ints (4.5x/3.8x faster)
-"%08x" across all 32-bit ints (4.3x/3.8x faster)
-"%f" across e-10 to e+10 floats (7.3x/6.0x faster)
-"%e" across e-10 to e+10 floats (8.1x/6.0x faster)
-"%g" across e-10 to e+10 floats (10.0x/7.1x faster)
-"%f" for values near e-300 (7.9x/6.5x faster)
-"%f" for values near e+300 (10.0x/9.1x faster)
-"%e" for values near e-300 (10.1x/7.0x faster)
-"%e" for values near e+300 (9.2x/6.0x faster)
-"%.320f" for values near e-300 (12.6x/11.2x faster)
-"%a" for random values (8.6x/4.3x faster)
-"%I64d" for 64-bits with 32-bit values (4.8x/3.4x faster)
-"%I64d" for 64-bits > 32-bit values (4.9x/5.5x faster)
-"%s%s%s" for 64 char strings (7.1x/7.3x faster)
-"...512 char string..." ( 35.0x/32.5x faster!)
+PERFORMANCE vs MSVC 2026 (Windows, /O2 /MT):
+============================================
+x64: AMD Threadripper PRO 7985WX. ARM64: Snapdragon X Plus X1P-64-100.
+Speedup is the best static UCRT time divided by the best stb_sprintf
+time over ten passes. The printers take turns going first on one
+pinned core, using the same 4096-call batches of sampled inputs.
+
+  sprintf format     Input                                  x64   ARM64
+  "%d"               0 to 99                               2.9x    3.2x
+  "%d"               32-bit signed                         3.4x    3.9x
+  "%24d"             32-bit signed                         4.3x    3.8x
+  "%I64d"            64-bit, in signed 32-bit range        3.4x    3.9x
+  "%I64d"            64-bit, outside signed 32-bit range   3.3x    4.2x
+  "%x"               32-bit unsigned                       4.1x    5.6x
+  "%08x"             32-bit unsigned                       4.4x    5.9x
+  "%016llx"          64-bit unsigned                       6.5x    8.8x
+  "%02u:%02u:%02u"   time of day                           3.0x    3.8x
+
+  "%f"               floats, 1e-10 to 1e+10                7.6x    4.5x
+  "%e"               floats, 1e-10 to 1e+10                7.2x    5.1x
+  "%g"               floats, 1e-10 to 1e+10                7.4x    4.5x
+  "%.9g"             floats, 1e-10 to 1e+10                7.1x    4.7x
+  "%.17g"            random normalized doubles            18.4x   17.1x
+  "%f"               doubles near 1e-300                  19.0x   19.6x
+  "%f"               doubles near 1e+300 *                64.1x   58.4x
+  "%e"               doubles near 1e-300                  11.9x    9.1x
+  "%e"               doubles near 1e+300                  10.3x    8.0x
+  "%.320f"           doubles near 1e-300 *                60.3x   52.4x
+  "%a"               random normalized doubles *           4.5x    2.9x
+  "%.13a"            random normalized doubles             4.6x    3.3x
+
+  (no conversions)   12-byte format string                 7.8x   12.3x
+  "%s"               12-byte argument                      3.2x    3.7x
+  (no conversions)   512-byte format string               70.0x   96.6x
+  "%s"               512-byte argument                     1.3x    1.6x
+  "%s%s%s"           three 64-byte strings                 2.6x    2.1x
+  64 bytes + "%d"    32-bit signed                        14.8x   15.9x
+  "%s: %d (0x%08x)"  "code", signed and unsigned int       3.8x    3.6x
+
+  snprintf format    Arguments                              x64   ARM64
+  "%u:%s"            64-byte string, 16-byte buffer        2.2x    2.3x
+  "v=%u:%.3f"        length only (NULL, 0)                 4.7x    3.8x
+
+* Both outputs round-trip for these samples, but the text can differ.
+  For %f, stb_sprintf pads with zeros after 18 significant digits
+  while the UCRT computes more digits. For %a, stb_sprintf omits
+  trailing fractional zeros.
 */
 
 #ifdef STB_SPRINTF_STATIC
@@ -191,6 +236,9 @@ STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(vsprintf)(char * STBSP__RESTRICT buf, 
 STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(vsnprintf)(char * STBSP__RESTRICT buf, size_t count, char const * STBSP__RESTRICT fmt, va_list va);
 STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(sprintf)(char * STBSP__RESTRICT buf, char const * STBSP__RESTRICT fmt, ...) STBSP__ATTRIBUTE_FORMAT(2,3);
 STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(snprintf)(char * STBSP__RESTRICT buf, size_t count, char const * STBSP__RESTRICT fmt, ...) STBSP__ATTRIBUTE_FORMAT(3,4);
+#if !defined(STB_SPRINTF_STATIC) || defined(STB_SPRINTF_STDIO_IMPLEMENTATION)
+STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(printf)(char const * STBSP__RESTRICT fmt, ...) STBSP__ATTRIBUTE_FORMAT(1, 2);
+#endif
 
 STBSP__PUBLICDEC int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback, void *user, char * STBSP__RESTRICT buf, char const * STBSP__RESTRICT fmt, va_list va);
 STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char period);
@@ -230,12 +278,6 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 #define STBSP__WORD_BYTES 8
 #else
 #define STBSP__WORD_BYTES 4
-#endif
-
-#ifndef STB_SPRINTF_MSVC_MODE // used for MSVC2013 and earlier (MSVC2015 matches GCC)
-#if defined(_MSC_VER) && (_MSC_VER < 1900)
-#define STB_SPRINTF_MSVC_MODE
-#endif
 #endif
 
 #ifndef STB_SPRINTF_NOFLOAT
@@ -300,7 +342,15 @@ static char const *stbsp__parse_number(char const *src, int *OutValue)
    int value = 0;
    while ((unsigned)(*src - '0') < 10)
    {
-      value = value * 10 + (*src - '0');
+      int const digit = *src - '0';
+      if (value > INT_MAX / 10 || (value == INT_MAX / 10 && digit > INT_MAX % 10))
+      {
+         value = INT_MAX;
+      }
+      else
+      {
+         value = value * 10 + digit;
+      }
       ++src;
    }
    *OutValue = value;
@@ -320,11 +370,12 @@ static void stbsp__lead_sign(stbsp__uint32 fl, char *Out)
 #include <intrin.h>
 #endif
 
-// ASan tracks the end of each string object, not just the end of its page.
-#if defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__
+// An aligned load can read past the terminator. ASan and HWASan track the end of
+// each string object, and MSan tracks the uninitialized bytes that follow it.
+#if (defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__) || defined(__SANITIZE_HWADDRESS__)
 #define STBSP__BYTE_SCAN
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(hwaddress_sanitizer) || __has_feature(memory_sanitizer)
 #define STBSP__BYTE_SCAN
 #endif
 #endif
@@ -547,12 +598,28 @@ static char *stbsp__group_digits(char *Out, char const *src, stbsp__uint32 count
 }
 
 #ifndef STB_SPRINTF_NOFLOAT
-static STBSP__NOINLINE double stbsp__write_metric(char *OutSuffix, double value, unsigned fl, int bScale)
+static unsigned stbsp__metric_divisor(unsigned fl)
 {
-   double const divisor = (fl & STBSP__METRIC_1024) ? 1024.0 : 1000.0;
+   return (fl & STBSP__METRIC_1024) ? 1024u : 1000u;
+}
+
+// 'places' is the number of decimal places to be printed. A negative count keeps the magnitude.
+static STBSP__NOINLINE double stbsp__write_metric(char *OutSuffix, double value, unsigned fl, int places)
+{
+   double const divisor = stbsp__metric_divisor(fl);
+   double limit = 0.5;
    unsigned scale = 0;
    unsigned count = (fl & STBSP__METRIC_NOSPACE) ? 0 : 1;
-   while (bScale && scale < 4 && (value >= divisor || value <= -divisor))
+   int i;
+   // Half a unit in the last printed place. Past 16 places it is smaller than
+   // the spacing of the doubles just below the divisor.
+   for (i = 0; i < places && i < 16; ++i)
+   {
+      limit /= 10.0;
+   }
+   // A value that would round up to the divisor moves to the next unit: 999.96 prints as 1.0 k.
+   limit = divisor - limit;
+   while (places >= 0 && scale < 4 && (value >= limit || value <= -limit))
    {
       value /= divisor;
       ++scale;
@@ -611,7 +678,32 @@ typedef stbsp__uint64 StbspMask;
 typedef stbsp__uint64 StbspBlock;
 typedef stbsp__uint64 StbspMask;
 #endif
+#endif
 
+#if defined(STBSP__STOP_BITS) || !defined(STB_SPRINTF_NOFLOAT)
+// Scan up to 16 lanes from the low end. At least one lane must be nonzero.
+static STBSP__INLINE unsigned stbsp__first_nonzero_lane(stbsp__uint64 mask, unsigned lane_bits)
+{
+#if defined(__clang__) || defined(__GNUC__)
+   return (unsigned)__builtin_ctzll(mask) / lane_bits;
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+   unsigned long bit;
+   _BitScanForward64(&bit, mask);
+   return (bit / lane_bits) & 15;
+#else
+   unsigned const lane_mask = (1u << lane_bits) - 1;
+   unsigned index = 0;
+   while (!(mask & lane_mask))
+   {
+      mask >>= lane_bits;
+      ++index;
+   }
+   return index;
+#endif
+}
+#endif
+
+#ifndef STBSP__BYTE_SCAN
 static STBSP__INLINE StbspMask stbsp__stops(StbspBlock bytes, int bLiteral)
 {
 #if !defined(STBSP__STOP_BITS)
@@ -657,16 +749,6 @@ static STBSP__INLINE StbspMask stbsp__short_stops(stbsp__uint64 word, unsigned w
 }
 
 #ifdef STBSP__STOP_BITS
-static STBSP__INLINE unsigned stbsp__first_stop(StbspMask hits)
-{
-#if defined(_MSC_VER) && !defined(__clang__)
-   unsigned long bit;
-   _BitScanForward64(&bit, hits);
-   return (bit / STBSP__STOP_BITS) & 15;
-#else
-   return (unsigned)__builtin_ctzll(hits) / STBSP__STOP_BITS;
-#endif
-}
 #define STBSP__SCAN_INLINE STBSP__INLINE
 #else
 // Allow an out-of-line scalar scan when the masks would cause register spills.
@@ -762,7 +844,7 @@ static STBSP__SCAN_INLINE char const *stbsp__scan_words(char *Out, char const *s
 found:
 #ifdef STBSP__STOP_BITS
    {
-      unsigned const count = stbsp__first_stop(hits);
+      unsigned const count = stbsp__first_nonzero_lane(hits, STBSP__STOP_BITS);
       if (bLiteral)
       {
          stbsp__copy_bytes(Out, src, count);
@@ -1003,6 +1085,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       char tail[8];
       stbsp__uint32 fl;
       char const *length;
+      char const *h;
       stbsp__uint32 zero_run = 0;
       stbsp__uint32 zero_at = 0;
       int bGroupedZeros = 0;
@@ -1040,7 +1123,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          {
             break;
          }
-         if (callback && (int)(bf - output.start) >= STB_SPRINTF_MIN - 1)
+         if (callback && bf != output.start && (int)(bf - output.start) >= STB_SPRINTF_MIN - 1)
          {
             stbsp__emit(stbsp__flush(&output, bf));
          }
@@ -1088,13 +1171,19 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          ++f;
       } while (f[0] <= '0' || f[0] == '_');
 
-      // get the field width
-      if (f[0] == '*') {
+      if (f[0] == '*')
+      {
          fw = va_arg(va, int);
-         fl |= (fw < 0) ? STBSP__LEFTJUST : 0;
-         fw = (fw < 0 && fw >= -0x7fffffff) ? -fw : fw;
+         if (fw < 0)
+         {
+            // The magnitude of INT_MIN exceeds the largest field width.
+            fl |= STBSP__LEFTJUST;
+            fw = fw == INT_MIN ? INT_MAX : -fw;
+         }
          ++f;
-      } else {
+      }
+      else
+      {
          f = stbsp__parse_number(f, &fw);
       }
       // get the precision
@@ -1130,6 +1219,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          fl |= STBSP__INTMAX;
          ++f;
          break;
+      case 'L':
+         // A long double argument is read as a double.
+         ++f;
+         break;
       case 'z':
       case 't':
       {
@@ -1156,11 +1249,12 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       // handle each replacement
       lead[0] = 0;
       tail[0] = 0;
+      // Bit 5 is set in the lower-case conversions.
+      h = (f[0] & 32) ? hex : hexu;
       switch (f[0]) {
          #define STBSP__NUMSZ 72 // 64 binary digits and seven separators
          char num[STBSP__NUMSZ];
          char *s;
-         char const *h;
          stbsp__uint32 l, n, cs;
          unsigned bits_per_digit, digits_per_group;
          stbsp__uint64 n64;
@@ -1191,6 +1285,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          // always limit to ~0u chars since our counts are 32b
          l = stbsp__strlen_limited(s, (pr >= 0) ? (stbsp__uint32)pr : ~0u);
       text:
+         // Text has no digit groups to separate.
+         fl &= ~STBSP__TRIPLET_COMMA;
          pr = 0;
          cs = 0;
          goto scopy;
@@ -1238,7 +1334,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       case 'A':
       case 'a':
 #ifndef STB_SPRINTF_NOFLOAT
-         h = (f[0] == 'A') ? hexu : hex;
          fv = va_arg(va, double);
          if (stbsp__real_to_parts(&n64, &dp, fv))
          {
@@ -1249,29 +1344,34 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             goto doafloat;
          }
 
-         // Six hex digits cover 24 fraction bits. Use all 52 if any lower bit is set.
-         pr = (pr >= 0) ? pr : ((n64 & 0x0fffffff) ? 13 : 6);
          s = num;
-
          stbsp__lead_sign(fl, lead);
-
          if (dp == -1023)
-            dp = (n64) ? -1022 : 0;
+         {
+            dp = n64 ? -1022 : 0;
+         }
          else
-            n64 |= (((stbsp__uint64)1) << 52);
-         n64 <<= (64 - 56);
-         if (pr < 15)
-            n64 += ((((stbsp__uint64)8) << 56) >> (pr * 4));
-// add leading chars
+         {
+            n64 |= 1ULL << 52;
+         }
 
-#ifdef STB_SPRINTF_MSVC_MODE
-         *s++ = '0';
-         *s++ = h[16];
-#else
+         if (pr < 0)
+         {
+            // Count trailing zero nibbles in the fraction. Bit 52 stops the scan even for zero.
+            pr = 13 - (int)stbsp__first_nonzero_lane(n64 | (1ULL << 52), 4);
+         }
+         else if (pr < 13)
+         {
+            // On a tie, round up only if the last retained hex digit is odd.
+            stbsp__uint64 const unit = 1ULL << (52 - 4 * pr);
+            stbsp__uint64 const half = unit >> 1;
+            n64 += half - 1 + ((n64 & unit) != 0);
+         }
+         n64 <<= 8;
+
          lead[1 + lead[0]] = '0';
          lead[2 + lead[0]] = h[16];
          lead[0] += 2;
-#endif
          *s++ = h[(n64 >> 60) & 15];
          n64 <<= 4;
          if (pr || (fl & STBSP__LEADING_0X))
@@ -1317,11 +1417,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             int const bGeneral = f[0] == 'g' || f[0] == 'G';
             int bScientific = f[0] == 'e' || f[0] == 'E';
             int precision;
-            if ((fl & STBSP__METRIC_SUFFIX) && !bScientific)
-            {
-               // %g keeps the original magnitude. An exponent takes the place of the suffix.
-               fv = stbsp__write_metric(tail, fv, fl, !bGeneral);
-            }
+            stbsp__uint32 bPoint;
             if (pr < 0)
             {
                pr = 6;
@@ -1329,6 +1425,11 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             else if (bGeneral && !pr)
             {
                pr = 1;
+            }
+            if ((fl & STBSP__METRIC_SUFFIX) && !bScientific)
+            {
+               // %g keeps the original magnitude. An exponent takes the place of the suffix.
+               fv = stbsp__write_metric(tail, fv, fl, bGeneral ? -1 : pr);
             }
             // %g counts significant digits, %e excludes its first digit, %f counts places.
             precision = bGeneral ? -pr : (bScientific ? -1 - pr : pr);
@@ -1341,7 +1442,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             {
                tail[0] = 0;
                fl &= ~STBSP__LEADINGZERO;
-               s = (char *)sn + ((f[0] >= 'A' && f[0] <= 'Z') ? l : 0);
+               s = (char *)sn + ((f[0] & 32) ? 0 : l);
                cs = 0;
                pr = 0;
                goto scopy;
@@ -1358,11 +1459,17 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   }
                   pr = (int)l;
                }
-               pr = bScientific ? pr - 1 : (pr > dp ? pr - dp : 0);
+               if (bScientific)
+               {
+                  --pr;
+               }
+               else if (dp > 0)
+               {
+                  pr = pr > dp ? pr - dp : 0;
+               }
             }
             if (bScientific)
             {
-               char const marker = (f[0] == 'G' || f[0] == 'E') ? 'E' : 'e';
                if (l - 1 > (stbsp__uint32)pr)
                {
                   l = pr + 1;
@@ -1377,18 +1484,13 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
                   ++l;
                }
                pr = 0;
-#ifdef STB_SPRINTF_MSVC_MODE
-               stbsp__write_exponent(tail, marker, dp - 1, 3);
-#else
-               stbsp__write_exponent(tail, marker, dp - 1, 2);
-#endif
+               stbsp__write_exponent(tail, h[14], dp - 1, 2);
                cs = 1 + (3 << 24);
                goto scopy;
             }
-         }
-         {
+
             // Keep the fractional digits in place and make room on their left.
-            stbsp__uint32 const bPoint = pr || (fl & STBSP__LEADING_0X);
+            bPoint = pr || (fl & STBSP__LEADING_0X);
             if (dp > 0)
             {
                n = l < (stbsp__uint32)dp ? l : (stbsp__uint32)dp;
@@ -1430,9 +1532,13 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             n = zero_at + bPoint;
             if (dp < 0)
             {
+               // Leading fractional zeros consume places in %f, but are not significant in %g.
                zero_at = n;
-               zero_run = -dp < pr ? -dp : pr;
-               pr -= (stbsp__int32)zero_run;
+               zero_run = (stbsp__uint32)-dp;
+               if (!bGeneral)
+               {
+                  pr -= (stbsp__int32)zero_run;
+               }
             }
             if (l > (stbsp__uint32)pr)
             {
@@ -1462,7 +1568,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          bits_per_digit = 4;
          digits_per_group = 4;
       radixnum:
-         h = (f[0] == 'B' || f[0] == 'X') ? hexu : hex;
          if (f[0] == 'p')
          {
             n64 = (stbsp__uintptr)va_arg(va, void *);
@@ -1518,41 +1623,50 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
          goto integer_digits;
 
-      case 'u': // unsigned
+      case 'u':
          fl &= ~(STBSP__LEADINGPLUS | STBSP__LEADINGSPACE);
          // fall through
       case 'i':
-      case 'd': // integer
-         // Use unsigned subtraction so the magnitude of the signed minimum fits.
-         if (fl & STBSP__INTMAX) {
-            stbsp__int64 i64 = va_arg(va, stbsp__int64);
-            n64 = (stbsp__uint64)i64;
-            if ((f[0] != 'u') && (i64 < 0)) {
-               n64 = 0ULL - (stbsp__uint64)i64;
-               fl |= STBSP__NEGATIVE;
-            }
-         } else {
-            stbsp__int32 i = va_arg(va, stbsp__int32);
-            if (fl & STBSP__HALFWIDTH)
+      case 'd':
+         if (f[0] == 'u' && !(fl & STBSP__HALFWIDTH))
+         {
+            n64 = (fl & STBSP__INTMAX) ? va_arg(va, stbsp__uint64) : va_arg(va, stbsp__uint32);
+         }
+         else
+         {
+            stbsp__int64 value;
+            if (fl & STBSP__INTMAX)
             {
-               i = stbsp__narrow_int(i, length, f[0] != 'u');
+               value = va_arg(va, stbsp__int64);
             }
-            n64 = (stbsp__uint32)i;
-            if ((f[0] != 'u') && (i < 0)) {
-               n64 = 0u - (stbsp__uint32)i;
+            else
+            {
+               int const arg = va_arg(va, int);
+               value = (fl & STBSP__HALFWIDTH) ? stbsp__narrow_int(arg, length, f[0] != 'u') : arg;
+            }
+            // Unsigned subtraction also handles the most negative signed value.
+            n64 = (stbsp__uint64)value;
+            if (value < 0)
+            {
+               n64 = 0ULL - n64;
                fl |= STBSP__NEGATIVE;
             }
          }
 
 #ifndef STB_SPRINTF_NOFLOAT
-         if (fl & STBSP__METRIC_SUFFIX) {
-            if (n64 < 1024)
+         if (fl & STBSP__METRIC_SUFFIX)
+         {
+            if (n64 < stbsp__metric_divisor(fl))
+            {
                pr = 0;
-            else if (pr == -1)
+            }
+            else if (pr < 0)
+            {
                pr = 1;
+            }
             // A metric integer uses the float formatter but has no alternate form.
             fl &= ~STBSP__LEADING_0X;
-            fv = (double)(stbsp__int64)n64;
+            fv = (double)n64;
             goto doafloat;
          }
 #endif
@@ -1588,14 +1702,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          {
             goto copy_value;
          }
-         // Width covers the entire field. Integer precision covers digits only.
-         if (pr < (stbsp__int32)l)
-         {
-            pr = l;
-         }
-         n = (stbsp__uint32)pr + lead[0] + tail[0] + tz;
-         fw = fw > (stbsp__int32)n ? fw - n : 0;
-         pr -= l;
+         // Precision covers digits only. The complete field can exceed INT_MAX.
+         pr = (stbsp__uint32)pr > l ? pr - (stbsp__int32)l : 0;
+         n = l + pr + lead[0] + tail[0] + tz;
+         fw = (stbsp__uint32)fw > n ? fw - (stbsp__int32)n : 0;
 
          if (!(fl & STBSP__LEFTJUST))
          {
@@ -1693,7 +1803,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(sprintf)(char * STBSP__RESTRICT buf, c
    int result;
    va_list va;
    va_start(va, fmt);
-   result = STB_SPRINTF_DECORATE(vsprintfcb)(0, 0, buf, fmt, va);
+   result = STB_SPRINTF_DECORATE(vsprintf)(buf, fmt, va);
    va_end(va);
    return result;
 }
@@ -2006,6 +2116,34 @@ zero:
 #undef STBSP__BYTE_SCAN
 
 #endif // STB_SPRINTF_IMPLEMENTATION
+
+#ifdef STB_SPRINTF_STDIO_IMPLEMENTATION
+#include <stdio.h>
+
+static char *stbsp__write_stdout(char const *buf, void *user, int len)
+{
+   size_t const count = (size_t)len;
+   if (fwrite(buf, 1, count, stdout) != count)
+   {
+      // vsprintfcb counts the chunk even when its callback stops early.
+      *(int *)user = 1;
+      return 0;
+   }
+   return (char *)buf;
+}
+
+STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(printf)(char const * STBSP__RESTRICT fmt, ...)
+{
+   char buf[STB_SPRINTF_MIN];
+   int bFailed = 0;
+   int result;
+   va_list va;
+   va_start(va, fmt);
+   result = STB_SPRINTF_DECORATE(vsprintfcb)(stbsp__write_stdout, &bFailed, buf, fmt, va);
+   va_end(va);
+   return bFailed ? -1 : result;
+}
+#endif // STB_SPRINTF_STDIO_IMPLEMENTATION
 
 /*
 ------------------------------------------------------------------------------

@@ -31,7 +31,7 @@ namespace
 {
 constexpr int Capacity = 4096;
 constexpr char Guard = '~';
-static_assert(STB_SPRINTF_MIN >= 4 && STB_SPRINTF_MIN < Capacity);
+static_assert(STB_SPRINTF_MIN >= 1 && STB_SPRINTF_MIN < Capacity);
 static_assert(sizeof(float) == 4 && sizeof(double) == 8 && sizeof(int) == 4);
 
 template <class To, class From>
@@ -62,7 +62,7 @@ struct Capture
     static char *Collect(const char *Data, void *User, int Length)
     {
         Capture &State = *static_cast<Capture *>(User);
-        if (Data != State.Chunks[State.Next] || Length < 0 || Length > STB_SPRINTF_MIN ||
+        if (Data != State.Chunks[State.Next] || Length <= 0 || Length > STB_SPRINTF_MIN ||
             Data[STB_SPRINTF_MIN] != Guard || Length > Capacity - State.Size)
         {
             State.bValid = false;
@@ -172,7 +172,8 @@ struct TestCases
             Fail(Format, "vsnprintf length-only result");
             return;
         }
-        const int Bounds[] = { 1, std::max(1, Length), Length + 1, STB_SPRINTF_MIN - 1, STB_SPRINTF_MIN, STB_SPRINTF_MIN + 1 };
+        int const Bounds[] = { 1, std::max(1, Length), Length + 1, std::max(1, STB_SPRINTF_MIN - 1),
+                               STB_SPRINTF_MIN, STB_SPRINTF_MIN + 1 };
         for (int Bound : Bounds)
         {
             char Buffer[Capacity + 2];
@@ -363,29 +364,6 @@ void TestExtensions(TestCases &Tests)
     Tests.Expect("0000,000,000,001,111", "%'020d", 1111);
     Tests.Expect("-000,000,001,111,111", "%'020d", -1111111);
 
-#ifdef STB_SPRINTF_MSVC_MODE
-    Tests.Expect("         1.2346e-001", "%'20.4e", 0.1234567123456);
-    Tests.Expect("        -1.2346e+000", "%'20.4e", -1.234567123456);
-    Tests.Expect("         1.2346e+001", "%'20.4e", 12.34567123456);
-    Tests.Expect("        -1.2346e+002", "%'20.4e", -123.4567123456);
-    Tests.Expect("         1.2346e+003", "%'20.4e", 1234.567123456);
-    Tests.Expect("        -1.2346e+004", "%'20.4e", -12345.67123456);
-    Tests.Expect("         1.2346e+005", "%'20.4e", 123456.7123456);
-    Tests.Expect("        -1.2346e+006", "%'20.4e", -1234567.123456);
-    Tests.Expect("        -1.0000e+006", "%'20.4e", -1000000.000000);
-
-    Tests.Expect("00,000,001.2346e-001", "%'020.4e", 0.1234567123456);
-    Tests.Expect("-0,000,001.2346e+000", "%'020.4e", -1.234567123456);
-    Tests.Expect("00,000,001.2346e+001", "%'020.4e", 12.34567123456);
-    Tests.Expect("-0,000,001.2346e+002", "%'020.4e", -123.4567123456);
-    Tests.Expect("00,000,001.2346e+003", "%'020.4e", 1234.567123456);
-    Tests.Expect("-0,000,001.2346e+004", "%'020.4e", -12345.67123456);
-    Tests.Expect("00,000,001.2346e+005", "%'020.4e", 123456.7123456);
-    Tests.Expect("-0,000,001.2346e+006", "%'020.4e", -1234567.123456);
-    Tests.Expect("-0,000,001.0000e+006", "%'020.4e", -1000000.000000);
-
-    Tests.Expect("000,000x1.f9adbedfefbeb000p-4", "%#'029.16a", 0.1234567123456);
-#else
     Tests.Expect("          1.2346e-01", "%'20.4e", 0.1234567123456);
     Tests.Expect("         -1.2346e+00", "%'20.4e", -1.234567123456);
     Tests.Expect("          1.2346e+01", "%'20.4e", 12.34567123456);
@@ -407,7 +385,6 @@ void TestExtensions(TestCases &Tests)
     Tests.Expect("-00,000,001.0000e+06", "%'020.4e", -1000000.000000);
 
     Tests.Expect("0x000,001.f9adbedfefbeb000p-4", "%#'029.16a", 0.1234567123456);
-#endif
 
     Tests.Expect("              0.1235", "%'20.4f", 0.1234567123456);
     Tests.Expect("             -1.2346", "%'20.4f", -1.234567123456);
@@ -663,7 +640,7 @@ void TestStbExamples(TestCases &Tests)
     Tests.Expect("100000000", "%b", 256u);
     Tests.Expect("0b10 0B11", "%#b %#B", 2u, 3u);
     Tests.Expect("2 3 4", "%I64d %I32d %Id", 2LL, 3, static_cast<intptr_t>(4));
-    Tests.Expect("1k 2.54 M", "%$_d %$.2d", 1000, 2536000);
+    Tests.Expect("1.0k 2.54 M", "%$_d %$.2d", 1000, 2536000);
     Tests.Expect("2.42 Mi 2.4 M", "%$$.2d %$$$d", 2536000, 2536000);
 }
 
@@ -720,12 +697,18 @@ void TestIssueCases(TestCases &Tests)
     }
     if (Tests.WantsIssue(9))
     {
+#if STB_SPRINTF_MIN >= 4
         // Leave one byte free just before or after the implied zeros, then at a field boundary.
         const std::string Padding(STB_SPRINTF_MIN - 4, ' ');
         Tests.ExpectFirstChunk(Padding + "x0.0", "%*s%.6f", STB_SPRINTF_MIN - 3, "x", 0.000125);
         Tests.ExpectFirstChunk(Padding + "123,", "%s%'.0f", Padding.c_str(), 123000.0);
         Tests.ExpectFirstChunk(Padding + "0.01", "%s%.4f", Padding.c_str(), 0.0125);
         Tests.ExpectFirstChunk(Padding + "0.0", "%s%.1f%c", Padding.c_str(), 0.000125, '!');
+
+        // The complete field, including its prefix or leading fractional zeros, exceeds INT_MAX.
+        Tests.ExpectFirstChunk(Padding + "0x00", "%s%#.2147483647x", Padding.c_str(), 1u);
+        Tests.ExpectFirstChunk(Padding + "0.01", "%s%#.*g", Padding.c_str(), std::numeric_limits<int>::max(), 0.01);
+#endif
 
         const double Largest = std::numeric_limits<double>::max();
         char Digits[310];
@@ -802,10 +785,19 @@ void TestIssueCases(TestCases &Tests)
     {
         Tests.Expect("0x1.0091177587f83p-1022", "%a", 2.23e-308);
         Tests.Expect("0x0.0000000000001p-1022", "%a", 0x1p-1074);
+        Tests.Expect("0x0p+0|-0X0P+0|0x1.p+0|0X1.8P+0  ", "%a|%A|%#a|%-10A", 0.0, -0.0, 1.0, 1.5);
+        Tests.Expect("0x0.02p-1022|0x1.123456789abp-32|0x1.800000p+0", "%a|%a|%.6a",
+                     0x1p-1029, 0x1.123456789abp-32, 1.5);
         Tests.Expect("-0x1.123456789abcdp-83", "%a", -0x1.123456789abcdp-83);
         Tests.Expect("0X1.A0B0C0D0E0F0100P+0", "%.15A", 0x1.a0b0c0d0e0f01p0);
         Tests.Expect("0x1.p+0|0x1.1p+99|0x1.0000000000001p-999", "%#.0a|%.1a|%.13a",
                      1.0, 0x1.0fp+99, 0x1.0000000000001p-999);
+        // Both neighbors are equally close at a tie, so check the exact digits.
+        Tests.Expect("0x1.0p+0|0x1.2p+0|-0X1.AP-7", "%.1a|%.1a|%.1A", 0x1.08p+0, 0x1.18p+0, -0x1.a8p-7);
+        Tests.Expect("0x1.2p+0|0x1.3p+0", "%.1a|%.1a", 0x1.27fffffffffffp+0, 0x1.2800000000001p+0);
+        Tests.Expect("0x0p-1022|0x2p+0", "%.0a|%.0a", 0x1p-1023, 0x1.8p+0);
+        Tests.Expect("0x1.000000000000p+0|0x1.000000000002p+0", "%.12a|%.12a",
+                     0x1.0000000000008p+0, 0x1.0000000000018p+0);
         Tests.Compare("%.12e|%.9g|%.8f", 1.23456789e-250, 1.23456789e250, 123.125);
     }
     if (Tests.WantsIssue(15))
@@ -870,16 +862,23 @@ void TestIssueCases(TestCases &Tests)
         Tests.Compare("%.*s", -10, "not truncated");
         Tests.Compare("%.*d", -10, 123);
         Tests.Compare("%.*f %.*e %.*g", -2, 5.0, -9, 5.0, -17, 5.0);
-        Tests.Expect("0x1.000000p+0", "%.*a", -3, 1.0);
+        Tests.Expect("0x1p+0", "%.*a", -3, 1.0);
         Tests.Expect("10.0 k", "%$.*i", -1, 10000);
     }
     if (Tests.WantsIssue(24))
     {
         Tests.Expect("abc   ", "%*s", -6, "abc");
         Tests.Expect("5    ", "%*i", -5, 5);
+        // Stop after the first chunk instead of emitting two gigabytes of padding.
+        int const Spaces = STB_SPRINTF_MIN > 2 ? STB_SPRINTF_MIN - 1 : 0;
+        Tests.ExpectFirstChunk("x" + std::string(Spaces, ' '), "%*s", std::numeric_limits<int>::min(), "x");
+        Tests.ExpectFirstChunk(std::string(STB_SPRINTF_MIN, ' '), "%2147483648d", 1);
+        Tests.ExpectFirstChunk(std::string(STB_SPRINTF_MIN, '0'), "%.4294967297d", 1);
+        Tests.Expect("abc!", "%.18446744073709551617s!", "abc");
     }
     if (Tests.WantsIssue(25))
     {
+        Tests.ExpectFirstChunk("x", "x");
         for (int Pad = 0; Pad < 24; ++Pad)
         {
             Tests.Compare(":%*s|%-*d|%0*d|%.*x|%.*f!", Pad + 1, "a", Pad + 2, -7,
@@ -907,6 +906,17 @@ void TestIssueCases(TestCases &Tests)
         Tests.Compare("%c%1c%-1c%3c%-3c%%", 0, 'A', 'B', 0, 'C');
         Tests.Expect("+7|+7|-7|7|+0.|-0.", "% +d|%+ d|% +d|%+ u|%+ #.0f|% +#.0f", 7, 7, -7, 7u, 0.0, -0.0);
         Tests.Expect("2.0 k|2.0 Ki|2.0 K|2.0K", "%$d|%$$d|%$$$d|%$_$$$d", 2000, 2048, 2048, 2048);
+        Tests.Expect("999 |1.0 k|1.00 k|-1.02 k|1.02k", "%$d|%$d|%$.2d|%$.2i|%$_.2u", 999, 1000, 1000, -1023, 1023u);
+        Tests.Expect("1023 |1.00 Ki|1.0 K", "%$$.2d|%$$.2d|%$$$d", 1023, 1024, 1024);
+        Tests.Expect("4.3 G|9223372.0 T|18446744.1 T|-9223372.0 T", "%$u|%$llu|%$llu|%$lld",
+                     ~0u, 1ULL << 63, ~0ULL, std::numeric_limits<long long>::min());
+        // A value that rounds up to a whole unit takes the next suffix. There is none above T.
+        Tests.Expect("1.0 M|999.9 k|1.0 Mi|1000.0 T", "%$d|%$d|%$$d|%$lld", 999999, 999949, 1048575, 999999999999999LL);
+        Tests.Expect("1.0 k|-1.0 k|1 k|999 |999.94 |1.000000 k", "%$.1f|%$.1f|%$.0f|%$.0f|%$.2f|%$f",
+                     999.96, -999.96, 999.5, 999.4, 999.94, 999.9999996);
+        Tests.Expect("000ab|    x|a,b", "%'05s|%'5c|%'s", "ab", 'x', "a,b");
+        // The L length reads a double.
+        Tests.Expect("1.500000|42|2.5|0X1.8P+0", "%Lf|%d|%Lg|%LA", 1.5, 42, 2.5, 1.5);
         Tests.Expect("-1.5k|2.0 Ki|1T", "%$_.1f|%$$.1F|%$$$_.0f", -1500.0, 2048.0, 0x1p40);
         Tests.Expect("001.5k|+00001.5 k", "%$0_6.1f|%0+$10.1f", 1500.0, 1500.0);
         Tests.Expect("1250 |1E+07|1.25e+03", "%$g|%$G|%$.2e", 1250.0, 1e7, 1250.0);
@@ -1040,14 +1050,15 @@ void TestIssueCases(TestCases &Tests)
             Tests.Expect(std::string(Field, End), Field);
             Field[End] = static_cast<char>(0xff);
         }
-#ifndef STB_SPRINTF_NOUNALIGNED
+#if !defined(STB_SPRINTF_NOUNALIGNED) && STB_SPRINTF_MIN >= 4
         // The literal is word-aligned and the callback has exactly four bytes left.
         alignas(8) const char Boundary[] = "xxxxxx%sABCDEFGH";
         const std::string Prefix(STB_SPRINTF_MIN - 4, 'x');
-#if defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__
+#if (defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__) || defined(__SANITIZE_HWADDRESS__)
         constexpr bool bByteScan = true;
 #elif defined(__has_feature)
-        constexpr bool bByteScan = __has_feature(address_sanitizer);
+        constexpr bool bByteScan = __has_feature(address_sanitizer) || __has_feature(hwaddress_sanitizer) ||
+                                   __has_feature(memory_sanitizer);
 #else
         constexpr bool bByteScan = false;
 #endif
@@ -1095,6 +1106,7 @@ void TestIssueCases(TestCases &Tests)
                           Text[Kept + 2] == Guard, "snprintf partial chunk extent");
         }
 
+#if STB_SPRINTF_MIN >= 2
         char Direct[2 * STB_SPRINTF_MIN] = {};
         stbsp__context Context = {};
         Context.buf = Direct;
@@ -1104,9 +1116,10 @@ void TestIssueCases(TestCases &Tests)
         char *const Next = stbsp__clamp_callback(Last, &Context, STB_SPRINTF_MIN);
         Tests.Require(Next == Context.tmp && Context.buf == Direct + sizeof(Direct) - 1 && Context.remaining == 0,
                       "snprintf stops advancing at the terminator");
+#endif
 
         Tests.Expect("", "");
-        const std::string Prefix(STB_SPRINTF_MIN - 3, 'x');
+        std::string const Prefix(std::max(0, STB_SPRINTF_MIN - 3), 'x');
         Tests.Expect(Prefix + "ab", "%sab", Prefix.c_str());
         Tests.Expect(Prefix + "abc", "%sabc", Prefix.c_str());
         const std::string Message(std::min(2 * STB_SPRINTF_MIN, 1024), 'x');
