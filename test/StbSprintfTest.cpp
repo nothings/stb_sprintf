@@ -785,6 +785,10 @@ void TestIssueCases(TestCases &Tests)
     {
         Tests.Expect("001", "%#.3o", 1u);
         Tests.Expect("0", "%#.0o", 0u);
+        Tests.Expect("   0|    |    |    ", "%#04.0o|%#04.0x|%#04.0X|%#04.0b", 0u, 0u, 0u, 0u);
+        Tests.Expect("0X1234,5678,9ABC,DEF0|01,234,567|0B1,00000001", "%#'llX|%#'o|%#'B",
+                     0x123456789abcdef0ULL, 01234567u, 0x101u);
+        Tests.Expect(std::string(sizeof(void *) * 2, '0'), "%#p", static_cast<void *>(nullptr));
     }
     if (Tests.WantsIssue(14))
     {
@@ -872,6 +876,17 @@ void TestIssueCases(TestCases &Tests)
             // Shift the padded hex prefix, unpadded sign and exponent across callback boundaries.
             Tests.Compare("%.*s:%#0*x|%+.2e", Pad, "abcdefghijklmnopqrstuvwx", Pad + 3, 1u, 1.25);
         }
+        // A stopped callback must not reach the following %n, even midway through a field.
+        std::string const TwoLeft(STB_SPRINTF_MIN - 2, 'x');
+        std::string const ThreeLeft(STB_SPRINTF_MIN - 3, 'x');
+        int After = -1;
+        Tests.ExpectFirstChunk(TwoLeft + "+", "%s%+d%n", TwoLeft.c_str(), 7, &After);
+        Tests.ExpectFirstChunk(TwoLeft + "0x", "%s%#x%n", TwoLeft.c_str(), 42u, &After);
+        Tests.ExpectFirstChunk(TwoLeft + "0,", "%s%'09d%n", TwoLeft.c_str(), 1, &After);
+        Tests.ExpectFirstChunk(TwoLeft + "  ", "%s%4s%n", TwoLeft.c_str(), "z", &After);
+        Tests.ExpectFirstChunk(ThreeLeft + "z  ", "%s%-4s%n", ThreeLeft.c_str(), "z", &After);
+        Tests.ExpectFirstChunk(ThreeLeft + "1e+", "%s%.0e%n", ThreeLeft.c_str(), 1.0, &After);
+        Tests.Require(After == -1, "early stop before %n");
         Tests.Compare("%c%1c%-1c%3c%-3c%%", 0, 'A', 'B', 0, 'C');
         Tests.Expect("+7|+7|-7|7|+0.|-0.", "% +d|%+ d|% +d|%+ u|%+ #.0f|% +#.0f", 7, 7, -7, 7u, 0.0, -0.0);
         Tests.Expect("2.0 k|2.0 Ki|2.0 K|2.0K", "%$d|%$$d|%$$$d|%$_$$$d", 2000, 2048, 2048, 2048);
