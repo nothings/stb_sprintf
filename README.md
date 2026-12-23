@@ -12,6 +12,75 @@ By Jeff Roberts.
 FAQ
 ---
 
+#### Why would you need this if sprintf already exists?
+
+First off, it's *much* faster (see below). It's also much smaller than the CRT
+versions code-space-wise. We've also added some simple improvements
+that are super handy (commas in thousands, callbacks at buffer full,
+for example). Finally, the format strings for MSVC and GCC differ
+for 64-bit integers (among other small things), so this lets you use
+the same format strings in cross platform code.
+
+#### How big is it?
+
+Approximate sizes added to a minimal C program (MSVC x64, /O2 /MT):
+
+| | Code | Code + data |
+|---|---:|---:|
+| stbsp_sprintf only | 10.0 KiB | 12.2 KiB |
+| stbsp_sprintf w/ no float or wide | 5.1 KiB | 5.8 KiB |
+| Static CRT sprintf only | 25.3 KiB | 29.7 KiB |
+
+#### How fast is it?
+
+Compared with the static C runtime of MSVC 2026 (Windows, /O2 /MT), on two machines.
+x64: AMD Threadripper PRO 7985WX. ARM64: Snapdragon X Plus X1P-64-100.
+
+Speedup is the best static UCRT time divided by the best stb_sprintf
+time over ten passes. The printers take turns going first on one
+pinned core, using the same 4096-call batches of sampled inputs.
+
+| sprintf format | Input | x64 | ARM64 |
+|---|---|---:|---:|
+| `"%d"` | 0 to 99 | 2.9x | 3.2x |
+| `"%d"` | 32-bit signed | 3.4x | 3.9x |
+| `"%24d"` | 32-bit signed | 4.3x | 3.8x |
+| `"%I64d"` | 64-bit, in signed 32-bit range | 3.4x | 3.9x |
+| `"%I64d"` | 64-bit, outside signed 32-bit range | 3.3x | 4.2x |
+| `"%x"` | 32-bit unsigned | 4.1x | 5.6x |
+| `"%08x"` | 32-bit unsigned | 4.4x | 5.9x |
+| `"%016llx"` | 64-bit unsigned | 6.5x | 8.8x |
+| `"%02u:%02u:%02u"` | time of day | 3.0x | 3.8x |
+| `"%f"` | floats, 1e-10 to 1e+10 | 7.6x | 4.5x |
+| `"%e"` | floats, 1e-10 to 1e+10 | 7.2x | 5.1x |
+| `"%g"` | floats, 1e-10 to 1e+10 | 7.4x | 4.5x |
+| `"%.9g"` | floats, 1e-10 to 1e+10 | 7.1x | 4.7x |
+| `"%.17g"` | random normalized doubles | 18.4x | 17.1x |
+| `"%f"` | doubles near 1e-300 | 19.0x | 19.6x |
+| `"%f"` | doubles near 1e+300 \* | 64.1x | 58.4x |
+| `"%e"` | doubles near 1e-300 | 11.9x | 9.1x |
+| `"%e"` | doubles near 1e+300 | 10.3x | 8.0x |
+| `"%.320f"` | doubles near 1e-300 \* | 60.3x | 52.4x |
+| `"%a"` | random normalized doubles \* | 4.5x | 2.9x |
+| `"%.13a"` | random normalized doubles | 4.6x | 3.3x |
+| (no conversions) | 12-byte format string | 7.8x | 12.3x |
+| `"%s"` | 12-byte argument | 3.2x | 3.7x |
+| (no conversions) | 512-byte format string | 70.0x | 96.6x |
+| `"%s"` | 512-byte argument | 1.3x | 1.6x |
+| `"%s%s%s"` | three 64-byte strings | 2.6x | 2.1x |
+| 64 bytes + `"%d"` | 32-bit signed | 14.8x | 15.9x |
+| `"%s: %d (0x%08x)"` | "code", signed and unsigned int | 3.8x | 3.6x |
+
+| snprintf format | Arguments | x64 | ARM64 |
+|---|---|---:|---:|
+| `"%u:%s"` | 64-byte string, 16-byte buffer | 2.2x | 2.3x |
+| `"v=%u:%.3f"` | length only (NULL, 0) | 4.7x | 3.8x |
+
+\* Both outputs round-trip for these samples, but the text can differ.
+For %f, stb_sprintf pads with zeros after 18 significant digits
+while the UCRT computes more digits. For %a, stb_sprintf omits
+trailing fractional zeros.
+
 #### What's the license?
 
 These libraries are in the public domain. You can do anything you
