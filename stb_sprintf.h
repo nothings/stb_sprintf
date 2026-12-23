@@ -1050,7 +1050,6 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       }
       ++f;
 
-      // ok, we have a percent, read the modifiers first
       fw = 0;
       pr = -1;
       fl = 0;
@@ -1060,7 +1059,8 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       {
          goto read_length;
       }
-      for (;;)
+      // Only '_' is a flag above '0'. Stop before the first width digit.
+      do
       {
          unsigned const index = (unsigned)(f[0] - ' ');
          if (f[0] == '0')
@@ -1086,7 +1086,7 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             break;
          }
          ++f;
-      }
+      } while (f[0] <= '0' || f[0] == '_');
 
       // get the field width
       if (f[0] == '*') {

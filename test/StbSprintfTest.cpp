@@ -908,6 +908,7 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("+7|+7|-7|7|+0.|-0.", "% +d|%+ d|% +d|%+ u|%+ #.0f|% +#.0f", 7, 7, -7, 7u, 0.0, -0.0);
         Tests.Expect("2.0 k|2.0 Ki|2.0 K|2.0K", "%$d|%$$d|%$$$d|%$_$$$d", 2000, 2048, 2048, 2048);
         Tests.Expect("-1.5k|2.0 Ki|1T", "%$_.1f|%$$.1F|%$$$_.0f", -1500.0, 2048.0, 0x1p40);
+        Tests.Expect("001.5k|+00001.5 k", "%$0_6.1f|%0+$10.1f", 1500.0, 1500.0);
         Tests.Expect("1250 |1E+07|1.25e+03", "%$g|%$G|%$.2e", 1250.0, 1e7, 1250.0);
         Tests.Expect("inf|-INF|nan|NAN", "%$f|%$$F|%$g|%$$A", Infinity, -Infinity, Nan, Nan);
         Tests.Expect(std::string(15, ' ') + "1,234,567", "%'24d", 1234567);
