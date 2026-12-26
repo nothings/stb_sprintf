@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -605,8 +606,10 @@ void TestPointer(TestCases &Tests, uintptr_t Value)
     }
     else
     {
-        // A precision shortens the text for null.
-        Tests.Expect("(null|     (nu|(nullptr)", "%.5p|%8.3p|%.20p", Pointer, Pointer, Pointer);
+        // The text for null is padded with spaces, and a precision does not shorten it.
+        Tests.Expect("(nullptr)|   (nullptr)|(nullptr)", "%.5p|%12.3p|%.20p", Pointer, Pointer, Pointer);
+        Tests.Expect("   (nullptr)|(nullptr)   |(nullptr)   |(nullptr)", "%012p|%-012p|%-12.0p|%0.p", Pointer, Pointer, Pointer,
+                     Pointer);
     }
 }
 
@@ -984,6 +987,689 @@ void TestFloatEdges(TestCases &Tests)
     }
 }
 
+template <class... Fields>
+std::string Printed(const std::string &Format, Fields... Values)
+{
+    char Text[Capacity];
+    const int Length = stbsp_snprintf(Text, sizeof(Text), Format.c_str(), Values...);
+    return std::string(Text, static_cast<size_t>(std::max(std::min(Length, Capacity - 1), 0)));
+}
+
+// 'Format' must print what 'Reference' prints from the same arguments. The
+// reference forms are themselves checked against the C library or fixed text.
+template <class... Fields>
+void ExpectSame(TestCases &Tests, const std::string &Reference, const std::string &Format, Fields... Values)
+{
+    Tests.Expect(Printed(Reference, Values...), Format.c_str(), Values...);
+}
+
+// Every selection from 'Flags', in the order given.
+std::vector<std::string> FlagSets(const std::string &Flags)
+{
+    std::vector<std::string> Sets;
+    for (unsigned Chosen = 0; Chosen < (1u << Flags.size()); ++Chosen)
+    {
+        std::string Set;
+        for (size_t Index = 0; Index < Flags.size(); ++Index)
+        {
+            if (Chosen & (1u << Index))
+            {
+                Set += Flags[Index];
+            }
+        }
+        Sets.push_back(Set);
+    }
+    return Sets;
+}
+
+struct LengthForm
+{
+    const char *Name;
+    const char *Same; // A C99 length that reads the same argument, or null for the C99 lengths themselves.
+    size_t Bytes;
+};
+
+constexpr LengthForm IntegerLengths[] =
+{
+    { "", nullptr, sizeof(int) },
+    { "hh", nullptr, 1 },
+    { "h", nullptr, 2 },
+    { "l", nullptr, sizeof(long) },
+    { "ll", nullptr, sizeof(long long) },
+    { "j", nullptr, sizeof(intmax_t) },
+    { "z", nullptr, sizeof(size_t) },
+    { "t", nullptr, sizeof(ptrdiff_t) },
+    { "I", "z", sizeof(void *) },
+    { "I32", "", 4 },
+    { "I64", "ll", 8 },
+    { "w8", "hh", 1 },
+    { "w16", "h", 2 },
+    { "w32", "", 4 },
+    { "w64", "ll", 8 },
+    { "L", "", sizeof(int) },
+};
+
+constexpr long long IntegerSeeds[] = { 0, 1, -1, 10, 255, -4567, 0x7fff, 0x8000, 0x7fffffff, -0x7fffffffLL - 1,
+                                       0x123456789abcdef0LL, -0x123456789abcdef0LL };
+
+// An argument narrower than long long is passed as an int, as the default promotions pass it.
+template <class Check>
+void WithInteger(size_t Bytes, long long Seed, Check &&Run)
+{
+    if (Bytes == sizeof(long long))
+    {
+        Run(Seed);
+    }
+    else
+    {
+        Run(static_cast<int>(Seed));
+    }
+}
+
+// One argument of each kind, for every conversion that prints one.
+template <class Check>
+void WithEachConversion(Check &&Run)
+{
+    static const char Text[] = "hello";
+    for (char Conversion : std::string("diuoxXbB"))
+    {
+        for (int Value : { 0, 1234567, -123456789 })
+        {
+            Run(Conversion, Value);
+        }
+    }
+    for (char Conversion : std::string("fFeEgGaA"))
+    {
+        for (double Value : { 0.0, 0.000123456, -1234567.891, std::numeric_limits<double>::infinity() })
+        {
+            Run(Conversion, Value);
+        }
+    }
+    Run('c', static_cast<int>('x'));
+    Run('s', static_cast<const char *>(Text));
+    Run('v', MakeSlice(Text, 5));
+    Run('p', static_cast<void *>(const_cast<char *>(Text)));
+    Run('p', static_cast<void *>(nullptr));
+}
+
+// The C rules for an unsigned conversion, applied to binary digits.
+std::string BinaryField(unsigned long long Value, bool bUpper, const std::string &Flags, int Width, int Precision)
+{
+    std::string Digits;
+    for (unsigned long long Rest = Value; Rest; Rest >>= 1)
+    {
+        Digits.insert(Digits.begin(), static_cast<char>('0' + (Rest & 1)));
+    }
+    if (Precision < 0 && Digits.empty())
+    {
+        Digits = "0";
+    }
+    if (Precision > static_cast<int>(Digits.size()))
+    {
+        Digits.insert(0, Precision - Digits.size(), '0');
+    }
+    const bool bLeft = Flags.find('-') != std::string::npos;
+    const std::string Prefix = (Flags.find('#') != std::string::npos && Value) ? (bUpper ? "0B" : "0b") : "";
+    const size_t Used = Prefix.size() + Digits.size();
+    if (!bLeft && Precision < 0 && Flags.find('0') != std::string::npos && Used < static_cast<size_t>(Width))
+    {
+        Digits.insert(0, Width - Used, '0');
+    }
+    std::string Field = Prefix + Digits;
+    if (Field.size() < static_cast<size_t>(Width))
+    {
+        Field.insert(bLeft ? Field.size() : 0, Width - Field.size(), ' ');
+    }
+    return Field;
+}
+
+// What an upper-case conversion prints, from what its lower-case conversion printed.
+// %F, %E and %G change only the exponent letter and the words for infinity and
+// not-a-number: a metric suffix keeps its case.
+std::string UpperCased(std::string Text, char Conversion)
+{
+    const bool bAll = Conversion == 'X' || Conversion == 'A' || Conversion == 'B';
+    for (size_t Index = 0; Index < Text.size(); ++Index)
+    {
+        const bool bWord = Text.compare(Index, 3, "inf") == 0 || Text.compare(Index, 3, "nan") == 0;
+        if (bAll)
+        {
+            Text[Index] = static_cast<char>(std::toupper(static_cast<unsigned char>(Text[Index])));
+        }
+        else if (bWord)
+        {
+            Text.replace(Index, 3, Text[Index] == 'i' ? "INF" : "NAN");
+        }
+        else if (Text[Index] == 'e' && Index + 1 < Text.size() && (Text[Index + 1] == '+' || Text[Index + 1] == '-'))
+        {
+            Text[Index] = 'E';
+        }
+    }
+    return Text;
+}
+
+// A numeric field as C lays it out, from the text printed with no flags and no
+// width: the sign, then 'Prefix' characters, then any zeros, then the rest.
+std::string LaidOut(const std::string &Plain, const std::string &Flags, int Width, size_t Prefix, bool bMayFillZeros)
+{
+    const bool bNegative = !Plain.empty() && Plain[0] == '-';
+    const std::string Sign = bNegative ? "-" : Flags.find('+') != std::string::npos ? "+" :
+                             Flags.find(' ') != std::string::npos ? " " : "";
+    const bool bLeft = Flags.find('-') != std::string::npos;
+    std::string Field = Sign + Plain.substr(bNegative ? 1 : 0);
+    if (Field.size() < static_cast<size_t>(Width))
+    {
+        const size_t Fill = Width - Field.size();
+        if (!bLeft && bMayFillZeros && Flags.find('0') != std::string::npos)
+        {
+            Field.insert(Sign.size() + Prefix, Fill, '0');
+        }
+        else
+        {
+            Field.insert(bLeft ? Field.size() : 0, Fill, ' ');
+        }
+    }
+    return Field;
+}
+
+void CompareIntegerForms(TestCases &Tests, char Conversion, const std::string &Flags)
+{
+    for (const LengthForm &Length : IntegerLengths)
+    {
+        if (Length.Same)
+        {
+            continue;
+        }
+        for (long long Seed : IntegerSeeds)
+        {
+            WithInteger(Length.Bytes, Seed, [&](auto Value)
+            {
+                for (const char *Precision : { "", ".", ".0", ".5" })
+                {
+                    for (const char *Width : { "", "12", "26" })
+                    {
+                        Tests.Compare(("%" + Flags + Width + Precision + Length.Name + Conversion).c_str(), Value);
+                    }
+                }
+                const std::string Star = "%" + Flags + "*.*" + Length.Name + Conversion;
+                for (int Width : { 12, -12 })
+                {
+                    for (int Precision : { -1, 5 })
+                    {
+                        Tests.Compare(Star.c_str(), Width, Precision, Value);
+                    }
+                }
+            });
+        }
+    }
+}
+
+// Every flag, width, precision and length form on every conversion. The forms C
+// defines are compared with the C library. Each other form is compared with
+// fixed text, with a model of the C rules, or with a form that must print the same.
+void TestFormatMatrix(TestCases &Tests)
+{
+    static const char *const AnyFlags[] = { "", " ", "#", "'", "+", "-", "0", "_", "$", "$$", "$$$", "_$", "'$", "0'",
+                                            "+0", "-#", "0$$", "'_$$$", " 0", "-+", "+$", "-$", " $", "#$", "0$",
+                                            "+$$", "-$$$", " $$", "#$$$", "+_", " _", "#_", "'$$", "_$$", "-$$",
+                                            "0$$$", "+$$$", " $$$", "#$$" };
+    static const char *const Shapes[] = { "", "20", ".3", "20.3" };
+    const double Infinity = std::numeric_limits<double>::infinity();
+    const double Nan = CopyBits<double>(0x7ff8000000000000ULL);
+
+    // Integers as C defines them: '#' has no meaning for decimal, nor a sign for unsigned.
+    for (const std::string &Flags : FlagSets("-+ 0"))
+    {
+        CompareIntegerForms(Tests, 'd', Flags);
+        CompareIntegerForms(Tests, 'i', Flags);
+    }
+    for (const std::string &Flags : FlagSets("-0"))
+    {
+        CompareIntegerForms(Tests, 'u', Flags);
+    }
+    for (const std::string &Flags : FlagSets("-0#"))
+    {
+        CompareIntegerForms(Tests, 'o', Flags);
+        CompareIntegerForms(Tests, 'x', Flags);
+        CompareIntegerForms(Tests, 'X', Flags);
+    }
+
+    // Binary follows the same rules, from the bits of the argument's own width.
+    for (const std::string &Flags : FlagSets("-0#"))
+    {
+        for (const LengthForm &Length : IntegerLengths)
+        {
+            if (Length.Same)
+            {
+                continue;
+            }
+            for (long long Seed : IntegerSeeds)
+            {
+                const unsigned long long Mask = Length.Bytes == 8 ? ~0ULL : (1ULL << (Length.Bytes * 8)) - 1;
+                const unsigned long long Bits = static_cast<unsigned long long>(Seed) & Mask;
+                WithInteger(Length.Bytes, Seed, [&](auto Value)
+                {
+                    for (int Precision : { -1, 0, 9 })
+                    {
+                        for (int Width : { 0, 12, 70 })
+                        {
+                            const std::string Shape = (Width ? std::to_string(Width) : "") +
+                                                      (Precision < 0 ? "" : "." + std::to_string(Precision));
+                            Tests.Expect(BinaryField(Bits, false, Flags, Width, Precision),
+                                         ("%" + Flags + Shape + Length.Name + "b").c_str(), Value);
+                            Tests.Expect(BinaryField(Bits, true, Flags, Width, Precision),
+                                         ("%" + Flags + Shape + Length.Name + "B").c_str(), Value);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    // The lengths outside C99 read the same argument as a C99 length does.
+    for (char Conversion : std::string("diuoxXbB"))
+    {
+        for (const LengthForm &Length : IntegerLengths)
+        {
+            if (!Length.Same)
+            {
+                continue;
+            }
+            for (const char *Flags : { "", "-", "0", "#", "+", "'" })
+            {
+                for (const char *Shape : Shapes)
+                {
+                    for (long long Seed : IntegerSeeds)
+                    {
+                        WithInteger(Length.Bytes, Seed, [&](auto Value)
+                        {
+                            ExpectSame(Tests, std::string("%") + Flags + Shape + Length.Same + Conversion,
+                                       std::string("%") + Flags + Shape + Length.Name + Conversion, Value);
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Floats as C defines them. The C library's %a digits and its text for a
+    // non-finite value with '#' vary, so those are checked further down.
+    for (const std::string &Flags : FlagSets("-+ 0#"))
+    {
+        for (char Conversion : std::string("fFeEgG"))
+        {
+            for (double Value : { 0.0, -0.0, 1.0, -1.5, 0.1, 123456.789, -9.9995, 1e-5, 1e20, 123456789012.0, Infinity,
+                                  -Infinity, Nan })
+            {
+                if (!std::isfinite(Value) && Flags.find('#') != std::string::npos)
+                {
+                    continue;
+                }
+                for (const char *Length : { "", "l" })
+                {
+                    for (const char *Precision : { "", ".", ".0", ".3", ".10" })
+                    {
+                        for (const char *Width : { "", "14" })
+                        {
+                            Tests.Compare(("%" + Flags + Width + Precision + Length + Conversion).c_str(), Value);
+                        }
+                    }
+                    const std::string Star = "%" + Flags + "*.*" + Length + Conversion;
+                    for (int Width : { 14, -14 })
+                    {
+                        for (int Precision : { -1, 3 })
+                        {
+                            Tests.Compare(Star.c_str(), Width, Precision, Value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Text as C defines it. C gives '0' no meaning for text: it pads with zeros here.
+    for (const char *Flags : { "", "-" })
+    {
+        for (const char *Width : { "", "3", "12" })
+        {
+            Tests.Compare((std::string("%") + Flags + Width + "c").c_str(), 'x');
+            for (const char *Precision : { "", ".", ".0", ".3", ".10" })
+            {
+                for (const char *Text : { "", "hello", "a longer string" })
+                {
+                    const std::string Shape = std::string(Flags) + Width + Precision;
+                    Tests.Compare(("%" + Shape + "s").c_str(), Text);
+                    const stb_sprintf_stringslice Slice = MakeSlice(Text, std::strlen(Text));
+                    Tests.Expect(Printed("%" + Shape + "s", Text), ("%" + Shape + "v").c_str(), Slice);
+                    if (Flags[0])
+                    {
+                        // Left-justified text is padded with spaces.
+                        ExpectSame(Tests, "%" + Shape + "s", "%0" + Shape + "s", Text);
+                    }
+                    else
+                    {
+                        // None of these texts begins with a space, so the leading spaces are the padding.
+                        std::string Padded = Printed("%" + Shape + "s", Text);
+                        const size_t Fill = std::min(Padded.find_first_not_of(' '), Padded.size());
+                        std::fill(Padded.begin(), Padded.begin() + Fill, '0');
+                        Tests.Expect(Padded, ("%0" + Shape + "s").c_str(), Text);
+                    }
+                    Tests.Expect(Printed("%0" + Shape + "s", Text), ("%0" + Shape + "v").c_str(), Slice);
+                }
+            }
+        }
+    }
+    Tests.Expect("0000x|x    |x", "%05c|%-05c|%0c", 'x', 'x', 'x');
+
+#ifndef STB_SPRINTF_NOWIDE
+    // Wide text that is all ASCII prints as the same narrow text does.
+    for (const char *Flags : { "", "-", "0", "+", " ", "#", "'", "_", "$" })
+    {
+        for (const char *Shape : { "", "9", ".3", "9.3" })
+        {
+            const std::string Narrow = Printed(std::string("%") + Flags + Shape + "s", "hello");
+            const stb_sprintf_wideslice Wide = { L"hello", 5 };
+            const stb_sprintf_utf16slice Wide16 = { u"hello", 5 };
+            const stb_sprintf_utf32slice Wide32 = { U"hello", 5 };
+            Tests.Expect(Narrow, (std::string("%") + Flags + Shape + "ls").c_str(), L"hello");
+            Tests.Expect(Narrow, (std::string("%") + Flags + Shape + "w16s").c_str(), u"hello");
+            Tests.Expect(Narrow, (std::string("%") + Flags + Shape + "w32s").c_str(), U"hello");
+            Tests.Expect(Narrow, (std::string("%") + Flags + Shape + "lv").c_str(), Wide);
+            Tests.Expect(Narrow, (std::string("%") + Flags + Shape + "w16v").c_str(), Wide16);
+            Tests.Expect(Narrow, (std::string("%") + Flags + Shape + "w32v").c_str(), Wide32);
+        }
+        for (const char *Width : { "", "9" })
+        {
+            const std::string Narrow = Printed(std::string("%") + Flags + Width + "c", 'x');
+            Tests.Expect(Narrow, (std::string("%") + Flags + Width + "lc").c_str(), L'x');
+            Tests.Expect(Narrow, (std::string("%") + Flags + Width + "w16c").c_str(), u'x');
+            Tests.Expect(Narrow, (std::string("%") + Flags + Width + "w32c").c_str(), U'x');
+        }
+    }
+#endif
+
+    // %i prints as %d does, and an upper-case conversion as its lower-case one.
+    for (const char *Flags : AnyFlags)
+    {
+        for (const char *Shape : Shapes)
+        {
+            const std::string Head = std::string("%") + Flags + Shape;
+            for (long long Seed : IntegerSeeds)
+            {
+                ExpectSame(Tests, Head + "d", Head + "i", static_cast<int>(Seed));
+                ExpectSame(Tests, Head + "lld", Head + "lli", Seed);
+                for (const char *Pair : { "xX", "bB" })
+                {
+                    Tests.Expect(UpperCased(Printed(Head + Pair[0], static_cast<int>(Seed)), Pair[1]), (Head + Pair[1]).c_str(),
+                                 static_cast<int>(Seed));
+                    Tests.Expect(UpperCased(Printed(Head + "ll" + Pair[0], Seed), Pair[1]), (Head + "ll" + Pair[1]).c_str(), Seed);
+                }
+            }
+            for (double Value : { 0.0, -0.0, 0.000123456, 999.5, -1234567.891, 1e15, 6.02214076e23, Infinity, -Infinity, Nan })
+            {
+                for (const char *Pair : { "fF", "eE", "gG", "aA" })
+                {
+                    Tests.Expect(UpperCased(Printed(Head + Pair[0], Value), Pair[1]), (Head + Pair[1]).c_str(), Value);
+                }
+            }
+        }
+    }
+
+    WithEachConversion([&](char Conversion, auto Value)
+    {
+        const std::string Kind(1, Conversion);
+        const bool bInteger = std::strchr("diuoxXbB", Conversion) != nullptr;
+        const bool bText = std::strchr("csv", Conversion) != nullptr;
+
+        // A flag with no meaning for the conversion changes nothing, wherever it stands.
+        const char *Unused = "";
+        if (std::strchr("di", Conversion))
+        {
+            Unused = "#_";
+        }
+        else if (Conversion == 'u')
+        {
+            Unused = "+ #_";
+        }
+        else if (std::strchr("oxXbB", Conversion))
+        {
+            Unused = "+ _$";
+        }
+        else if (Conversion == 'p')
+        {
+            Unused = "+ #_$";
+        }
+        else if (std::strchr("eEgGaA", Conversion))
+        {
+            Unused = "_$";
+        }
+        else if (std::strchr("fF", Conversion))
+        {
+            Unused = "_";
+        }
+        else if (bText)
+        {
+            Unused = "+ #'_$";
+        }
+        for (const char *Flag = Unused; *Flag; ++Flag)
+        {
+            for (const char *Base : { "", "-", "0", "+", " ", "#", "'" })
+            {
+                for (const char *Shape : Shapes)
+                {
+                    const std::string Reference = std::string("%") + Base + Shape + Kind;
+                    ExpectSame(Tests, Reference, std::string("%") + *Flag + Base + Shape + Kind, Value);
+                    ExpectSame(Tests, Reference, std::string("%") + Base + *Flag + Shape + Kind, Value);
+                    if (*Flag == '$')
+                    {
+                        ExpectSame(Tests, Reference, std::string("%$$") + Base + Shape + Kind, Value);
+                        ExpectSame(Tests, Reference, std::string("%$$$") + Base + Shape + Kind, Value);
+                        ExpectSame(Tests, Reference, std::string("%_$") + Base + Shape + Kind, Value);
+                        ExpectSame(Tests, Reference, std::string("%_$$") + Base + Shape + Kind, Value);
+                        ExpectSame(Tests, Reference, std::string("%_$$$") + Base + Shape + Kind, Value);
+                    }
+                }
+            }
+        }
+
+        // A length with no meaning for the conversion changes nothing. Before
+        // text, l, w16 and w32 name wide text instead.
+        if (!bInteger)
+        {
+            for (const LengthForm &Length : IntegerLengths)
+            {
+                const bool bWide = Length.Name[0] == 'l' && !Length.Name[1];
+                if (!Length.Name[0] || (bText && (bWide || !std::strcmp(Length.Name, "w16") || !std::strcmp(Length.Name, "w32"))))
+                {
+                    continue;
+                }
+                for (const char *Head : { "%", "%-20", "%020.3", "%+.0" })
+                {
+                    ExpectSame(Tests, Head + Kind, Head + std::string(Length.Name) + Kind, Value);
+                }
+            }
+        }
+
+        // The order of the flags, and a flag given twice, change nothing.
+        for (const std::string &Flags : FlagSets("-+ 0#'"))
+        {
+            const std::string Twice = Flags + Flags;
+            ExpectSame(Tests, "%" + Flags + "20" + Kind, "%" + std::string(Flags.rbegin(), Flags.rend()) + "20" + Kind, Value);
+            ExpectSame(Tests, "%" + Flags + "20.3" + Kind, "%" + Twice + "20.3" + Kind, Value);
+        }
+
+        // A width or precision from the arguments acts as the same number in the
+        // format: a negative width left-justifies, a negative precision is none.
+        for (const char *Flags : { "", "-", "0", "+", "#" })
+        {
+            const std::string Head = std::string("%") + Flags;
+            Tests.Expect(Printed(Head + "17" + Kind, Value), (Head + "*" + Kind).c_str(), 17, Value);
+            Tests.Expect(Printed(Head + "-17" + Kind, Value), (Head + "*" + Kind).c_str(), -17, Value);
+            Tests.Expect(Printed(Head + ".4" + Kind, Value), (Head + ".*" + Kind).c_str(), 4, Value);
+            Tests.Expect(Printed(Head + ".0" + Kind, Value), (Head + ".*" + Kind).c_str(), 0, Value);
+            Tests.Expect(Printed(Head + Kind, Value), (Head + ".*" + Kind).c_str(), -1, Value);
+            Tests.Expect(Printed(Head + "17.4" + Kind, Value), (Head + "*.*" + Kind).c_str(), 17, 4, Value);
+            Tests.Expect(Printed(Head + "-17" + Kind, Value), (Head + "*.*" + Kind).c_str(), -17, -4, Value);
+
+            // A point with no digits is a precision of zero.
+            ExpectSame(Tests, Head + ".0" + Kind, Head + "." + Kind, Value);
+            ExpectSame(Tests, Head + "17.0" + Kind, Head + "17." + Kind, Value);
+        }
+    });
+
+    // %a and %A lay out their field as the other conversions do.
+    for (const std::string &Flags : FlagSets("-+ 0"))
+    {
+        for (double Value : { 0.0, -0.0, 1.0, -1.5, 0.1, 6.02214076e23, Infinity, -Infinity, Nan })
+        {
+            for (const char *Precision : { "", ".0", ".3" })
+            {
+                // Zeros follow the "0x". A value that is not finite is padded with spaces.
+                const std::string Plain = Printed(std::string("%") + Precision + "a", Value);
+                for (int Width : { 0, 30 })
+                {
+                    const std::string Shape = Flags + (Width ? std::to_string(Width) : "") + Precision;
+                    Tests.Expect(LaidOut(Plain, Flags, Width, 2, std::isfinite(Value)), ("%" + Shape + "a").c_str(), Value);
+                }
+            }
+        }
+    }
+
+    // Metric scaling by powers of 1024, and metric suffixes on unsigned integers.
+    Tests.Expect("1.205566 Ki|120.562500 Ki|976.562012 Ki", "%$$f|%$$f|%$$f", 1234.5, 123456.0, 999999.5);
+    Tests.Expect("1.177376 Mi|909.494702 Ti|0.500000 ", "%$$f|%$$f|%$$f", 1234567.891, 1e15, 0.5);
+    Tests.Expect("4.2 G|3.9 Gi|3.9 G|999 |1.0 k", "%$u|%$$u|%$$$u|%$u|%$u", 4171510507u, 4171510507u, 4171510507u, 999u, 1000u);
+    Tests.Expect("18446744.1 T|16777216.0 Ti", "%$llu|%$$llu", ~0ULL, ~0ULL);
+    for (const char *Flags : { "", "+", "0", "'", "-" })
+    {
+        for (const char *Shape : { "", ".0", ".3" })
+        {
+            const std::string Tail = std::string(Flags) + Shape;
+            for (long long Value : { 0LL, 999LL, 1000LL, 1023LL, 1024LL, 999949LL, 999950LL, 1048575LL, 1048576LL, 123456789012345LL,
+                                     -1LL, -1000LL, -999950LL, -1048576LL })
+            {
+                // "_" takes out the one space, and the JEDEC suffix is the binary one without its "i".
+                std::string Spaced = Printed("%$" + Tail + "lld", Value);
+                Spaced.erase(Spaced.rfind(' '), 1);
+                Tests.Expect(Spaced, ("%_$" + Tail + "lld").c_str(), Value);
+                std::string Binary = Printed("%$$" + Tail + "lld", Value);
+                Binary.erase(std::remove(Binary.begin(), Binary.end(), 'i'), Binary.end());
+                Tests.Expect(Binary, ("%$$$" + Tail + "lld").c_str(), Value);
+                if (Value >= 0 && Flags[0] != '+')
+                {
+                    // An unsigned conversion takes no sign.
+                    for (const char *Level : { "$", "$$", "$$$", "_$" })
+                    {
+                        ExpectSame(Tests, std::string("%") + Level + Tail + "lld", std::string("%") + Level + Tail + "llu", Value);
+                    }
+                }
+                if (Value == static_cast<int>(Value))
+                {
+                    for (const char *Level : { "$", "$$", "$$$", "_$" })
+                    {
+                        Tests.Expect(Printed(std::string("%") + Level + Tail + "lld", Value),
+                                     (std::string("%") + Level + Tail + "d").c_str(), static_cast<int>(Value));
+                    }
+                }
+            }
+            for (double Value : { 0.0, 0.5, 999.0, 1234.5, 999999.5, 1048576.0, 1e15, -1234567.891 })
+            {
+                std::string Spaced = Printed("%$" + Tail + "f", Value);
+                Spaced.erase(Spaced.rfind(' '), 1);
+                Tests.Expect(Spaced, ("%_$" + Tail + "f").c_str(), Value);
+                std::string Binary = Printed("%$$" + Tail + "f", Value);
+                Binary.erase(std::remove(Binary.begin(), Binary.end(), 'i'), Binary.end());
+                Tests.Expect(Binary, ("%$$$" + Tail + "f").c_str(), Value);
+            }
+        }
+    }
+
+    // The other flags lay out a metric field as they do any number. A metric
+    // integer has no alternate form; "#" keeps the point of a metric float.
+    Tests.Expect("1. k|123. k|0. |1 k", "%#$.0f|%#$.0f|%#$.0f|%$.0f", 1234.5, 123456.0, 0.5, 1234.5);
+    for (const std::string &Flags : FlagSets("-+ 0#"))
+    {
+        const char *const Alternate = Flags.find('#') != std::string::npos ? "#" : "";
+        for (const char *Level : { "$", "$$", "$$$", "_$", "_$$", "_$$$" })
+        {
+            for (const char *Precision : { "", ".0", ".2" })
+            {
+                for (int Width : { 0, 14 })
+                {
+                    const std::string Tail = std::string(Level) + (Width ? std::to_string(Width) : "") + Precision;
+                    for (long long Value : { 0LL, 999LL, 1000LL, 999950LL, 1048576LL, 123456789012345LL, -1LL, -999950LL })
+                    {
+                        const std::string Plain = Printed(std::string("%") + Level + Precision + "lld", Value);
+                        Tests.Expect(LaidOut(Plain, Flags, Width, 0, true), ("%" + Flags + Tail + "lld").c_str(), Value);
+                        if (Value >= 0)
+                        {
+                            // An unsigned conversion takes no sign.
+                            std::string Unsigned = Flags;
+                            Unsigned.erase(std::remove(Unsigned.begin(), Unsigned.end(), '+'), Unsigned.end());
+                            Unsigned.erase(std::remove(Unsigned.begin(), Unsigned.end(), ' '), Unsigned.end());
+                            Tests.Expect(LaidOut(Plain, Unsigned, Width, 0, true), ("%" + Flags + Tail + "llu").c_str(), Value);
+                        }
+                    }
+                    for (double Value : { 0.0, 0.5, 1234.5, 999999.5, 1e15, -1234567.891 })
+                    {
+                        const std::string Plain = Printed(std::string("%") + Alternate + Level + Precision + "f", Value);
+                        Tests.Expect(LaidOut(Plain, Flags, Width, 0, true), ("%" + Flags + Tail + "f").c_str(), Value);
+                    }
+                }
+            }
+        }
+    }
+
+    // %n stores the count in a target of each length's size, and prints
+    // nothing, whatever flags, width or precision come with it.
+    for (const LengthForm &Length : IntegerLengths)
+    {
+        if (!std::strcmp(Length.Name, "L"))
+        {
+            continue;
+        }
+        for (const char *Shape : { "", "-+ #0'_$12.5", "$$7.", "$$$.0", "*.*" })
+        {
+            unsigned char Target[3 * sizeof(long long)];
+            std::memset(Target, 0xa5, sizeof(Target));
+            void *const Store = Target + sizeof(long long);
+            const std::string Format = std::string("abc%") + Shape + Length.Name + "n|";
+            const std::string Text = Shape[0] == '*' ? Printed(Format, 12, 5, Store) : Printed(Format, Store);
+            unsigned long long Count = 0;
+            for (size_t Index = 0; Index < Length.Bytes; ++Index)
+            {
+                // The count is small, so every byte but one must be zero.
+                Count += static_cast<unsigned char *>(Store)[Index];
+            }
+            bool bKept = true;
+            for (size_t Index = 0; Index < sizeof(Target); ++Index)
+            {
+                const bool bInside = Index >= sizeof(long long) && Index < sizeof(long long) + Length.Bytes;
+                bKept = bKept && (bInside || Target[Index] == 0xa5);
+            }
+            Tests.Require(Text == "abc|" && Count == 3 && bKept, Format.c_str());
+        }
+    }
+
+    // "%%" prints one '%' whatever stands between the two.
+    for (const char *Flags : AnyFlags)
+    {
+        for (const char *Shape : { "", "20", ".3", "20.3", ".", ".0", "7." })
+        {
+            Tests.Expect("<%>", (std::string("<%") + Flags + Shape + "%>").c_str());
+        }
+    }
+    for (const std::string &Flags : FlagSets("-+ 0#'_$"))
+    {
+        Tests.Expect("<%>", ("<%" + Flags + "%>").c_str());
+    }
+    Tests.Expect("<%>|<%>", "<%*%>|<%*.*%>", 9, 9, 4);
+    for (const LengthForm &Length : IntegerLengths)
+    {
+        Tests.Expect("<%>", (std::string("<%") + Length.Name + "%>").c_str());
+    }
+}
+
 // nothings/stb tests/test_sprintf.c (public domain or MIT). The mixed-argument
 // checks also exercise the argument list as it crosses a callback boundary.
 void TestStbExamples(TestCases &Tests)
@@ -1332,7 +2018,8 @@ void TestIssueCases(TestCases &Tests)
         Tests.Expect("1.500000|42|2.5|0X1.8P+0", "%Lf|%d|%Lg|%LA", 1.5, 42, 2.5, 1.5);
         Tests.Expect("-1.5k|2.0 Ki|1T", "%$_.1f|%$$.1F|%$$$_.0f", -1500.0, 2048.0, 0x1p40);
         Tests.Expect("001.5k|+00001.5 k", "%$0_6.1f|%0+$10.1f", 1500.0, 1500.0);
-        Tests.Expect("1250 |1E+07|1.25e+03", "%$g|%$G|%$.2e", 1250.0, 1e7, 1250.0);
+        // Only %f and the decimal integers take a metric suffix.
+        Tests.Expect("1250|1E+07|1.25e+03", "%$g|%$G|%$.2e", 1250.0, 1e7, 1250.0);
         Tests.Expect("inf|-INF|nan|NAN", "%$f|%$$F|%$g|%$$A", Infinity, -Infinity, Nan, Nan);
         Tests.Expect(std::string(15, ' ') + "1,234,567", "%'24d", 1234567);
         Tests.Expect("-1,234,567" + std::string(14, ' '), "%-'24d", -1234567);
@@ -2034,6 +2721,7 @@ int main(int argc, char **argv)
         Tests.Run("wide text", TestWideText);
 #endif
         Tests.Run("float edges", TestFloatEdges);
+        Tests.Run("format matrix", TestFormatMatrix);
         Tests.Run("nothings/stb", TestStbExamples);
         Tests.Run("stb_sprintf issues", TestIssueCases);
         Tests.Run("libc-test", TestLibcCases);

@@ -51,16 +51,16 @@ pinned core, using the same 4096-call batches of sampled inputs.
 | `"%08x"` | 32-bit unsigned | 4.4x | 5.9x |
 | `"%016llx"` | 64-bit unsigned | 6.5x | 8.8x |
 | `"%02u:%02u:%02u"` | time of day | 3.0x | 3.8x |
-| `"%f"` | floats, 1e-10 to 1e+10 | 7.6x | 4.5x |
-| `"%e"` | floats, 1e-10 to 1e+10 | 7.2x | 5.1x |
-| `"%g"` | floats, 1e-10 to 1e+10 | 7.4x | 4.5x |
-| `"%.9g"` | floats, 1e-10 to 1e+10 | 7.1x | 4.7x |
-| `"%.17g"` | random normalized doubles | 18.4x | 17.1x |
-| `"%f"` | doubles near 1e-300 | 19.0x | 19.6x |
-| `"%f"` | doubles near 1e+300 \* | 64.1x | 58.4x |
-| `"%e"` | doubles near 1e-300 | 11.9x | 9.1x |
-| `"%e"` | doubles near 1e+300 | 10.3x | 8.0x |
-| `"%.320f"` | doubles near 1e-300 \* | 60.3x | 52.4x |
+| `"%f"` | floats, 1e-10 to 1e+10 | 7.6x | 4.6x |
+| `"%e"` | floats, 1e-10 to 1e+10 | 7.6x | 7.0x |
+| `"%g"` | floats, 1e-10 to 1e+10 | 7.4x | 4.9x |
+| `"%.9g"` | floats, 1e-10 to 1e+10 | 7.1x | 5.0x |
+| `"%.17g"` | random normalized doubles | 24.1x | 21.2x |
+| `"%f"` | doubles near 1e-300 | 19.7x | 19.6x |
+| `"%f"` | doubles near 1e+300 \* | 75.5x | 63.6x |
+| `"%e"` | doubles near 1e-300 | 13.7x | 11.0x |
+| `"%e"` | doubles near 1e+300 | 12.4x | 10.0x |
+| `"%.320f"` | doubles near 1e-300 \* | 69.1x | 56.4x |
 | `"%a"` | random normalized doubles \* | 4.5x | 2.9x |
 | `"%.13a"` | random normalized doubles | 4.6x | 3.3x |
 | (no conversions) | 12-byte format string | 7.8x | 12.3x |
@@ -74,7 +74,7 @@ pinned core, using the same 4096-call batches of sampled inputs.
 | snprintf format | Arguments | x64 | ARM64 |
 |---|---|---:|---:|
 | `"%u:%s"` | 64-byte string, 16-byte buffer | 2.2x | 2.3x |
-| `"v=%u:%.3f"` | length only (NULL, 0) | 4.7x | 3.8x |
+| `"v=%u:%.3f"` | length only (NULL, 0) | 4.9x | 3.8x |
 
 \* Both outputs round-trip for these samples, but the text can differ.
 For %f, stb_sprintf pads with zeros after 18 significant digits

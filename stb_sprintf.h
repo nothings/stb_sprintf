@@ -1,4 +1,4 @@
-// stb_sprintf - v2.00 - public domain snprintf() implementation
+// stb_sprintf - v2.01 - public domain snprintf() implementation
 // by Jeff Roberts   https://github.com/nothings/stb_sprintf
 //
 // allowed types:  sc v uidBboXx p AaGgEeFf n
@@ -13,6 +13,8 @@
 //    Gerstmann, Markus Kolb.
 //
 // VERSION HISTORY:
+//    2.01  (2026-12)  Jeff Roberts
+//       Faster %e, %f and %g. Can call the converters directly.
 //    2.00  (2026-12)  Jeff Roberts
 //       New %e, %f and %g conversion using Russ Cox's unrounded scaling
 //       stuff - rounds to nearest, ties to even, up to 18 significant digits.
@@ -107,6 +109,16 @@ places are filled with zeros, not the full decimal expansion. Use %.17g
 to round-trip a finite IEEE double through a correctly rounded parser.
 The default %g precision is six significant digits.
 
+The conversion is Russ Cox's unrounded scaling, in its fixed-width form
+(https://research.swtch.com/fp): the value is multiplied once by a power
+of ten, keeping note of anything lost below the result, and is then
+rounded once. His code looks up a 128-bit multiplier for each power of
+ten, about 11 KiB of table. Here the table is interpreted instead: it
+holds every sixteenth power, and the multiplier for a power between two
+rows is worked out from the row below it (a multiplication by a small
+power of ten, a shift, and a few correction bits kept in the row). That
+gives a multiplier of the same precision from under 1 KiB of table.
+
 The L length is accepted, but its argument is read as a double. Cast a
 long double argument to double where long double is a wider type.
 
@@ -157,7 +169,8 @@ lengths w8, w16, w32 and w64 for an integer of that many bits (%w64d).
 POINTERS:
 =========
 %p writes a pointer as %#x would, such as 0x1a2b3c4d. A null pointer is
-written as (nullptr), and a null string for %s as (null).
+written as (nullptr), which a width pads with spaces and a precision
+does not shorten. A null string for %s is written as (null).
 
 EXTRAS:
 =======
@@ -179,6 +192,42 @@ For 2536000, "%$.2d" prints "2.54 M", "%$$.2d" prints "2.42 Mi" and
 In addition to octal and hexadecimal conversions, you can print
 integers in binary: "%b" for 256 would print 100000000.
 
+CALLING THE NUMERIC CONVERTERS DIRECTLY:
+========================================
+The two functions that turn a number into digits can be called on their
+own, from the file that defines STB_SPRINTF_IMPLEMENTATION, after the
+include. They write digits only: no sign, point, exponent or terminator.
+
+char * stbsp__write_decimal( char * end, unsigned long long value )
+  Writes the decimal digits of value so that the last digit is at
+  end[-1], and returns a pointer to the first digit. Supply 20 writable
+  bytes before end. One byte before the first digit may be overwritten.
+
+int stbsp__real_to_str( char const ** start, unsigned * len, char * buf,
+                        int * decimal_pos, double value, int precision )
+  Converts a double to correctly rounded decimal digits, by the method
+  described under FLOATS/DOUBLES. buf must hold 32 bytes. The digits are
+  written near its end: *start points at the first of *len digits. The
+  return value is nonzero for a negative value, including -0.0.
+
+  A precision of zero or more asks for that many digits after the
+  decimal point, as %f does. A precision from -1 to -17 asks for that
+  many significant digits, as %e and %g do. No more than 18 digits are
+  computed.
+
+  *decimal_pos is the number of digits before the decimal point, so the
+  value is 0.DIGITS times ten to the power *decimal_pos. When it is
+  larger than *len, zeros follow the digits. When it is zero or
+  negative, that many zeros stand between the point and the first digit.
+
+  Zero, or a value that rounds to zero, gives the single digit 0 with
+  *decimal_pos 1. A value that rounds up to a power of ten can give one
+  digit more than was asked for. For an infinity or a NaN, *decimal_pos
+  is 0x7000 and *start points at "inf" or "nan": three characters, with
+  the upper-case form in the three that follow.
+
+  Not present when STB_SPRINTF_NOFLOAT is defined.
+
 PERFORMANCE vs MSVC 2026 (Windows, /O2 /MT):
 ============================================
 x64: AMD Threadripper PRO 7985WX. ARM64: Snapdragon X Plus X1P-64-100.
@@ -197,16 +246,16 @@ pinned core, using the same 4096-call batches of sampled inputs.
   "%016llx"          64-bit unsigned                       6.5x    8.8x
   "%02u:%02u:%02u"   time of day                           3.0x    3.8x
 
-  "%f"               floats, 1e-10 to 1e+10                7.6x    4.5x
-  "%e"               floats, 1e-10 to 1e+10                7.2x    5.1x
-  "%g"               floats, 1e-10 to 1e+10                7.4x    4.5x
-  "%.9g"             floats, 1e-10 to 1e+10                7.1x    4.7x
-  "%.17g"            random normalized doubles            18.4x   17.1x
-  "%f"               doubles near 1e-300                  19.0x   19.6x
-  "%f"               doubles near 1e+300 *                64.1x   58.4x
-  "%e"               doubles near 1e-300                  11.9x    9.1x
-  "%e"               doubles near 1e+300                  10.3x    8.0x
-  "%.320f"           doubles near 1e-300 *                60.3x   52.4x
+  "%f"               floats, 1e-10 to 1e+10                7.6x    4.6x
+  "%e"               floats, 1e-10 to 1e+10                7.6x    7.0x
+  "%g"               floats, 1e-10 to 1e+10                7.4x    4.9x
+  "%.9g"             floats, 1e-10 to 1e+10                7.1x    5.0x
+  "%.17g"            random normalized doubles            24.1x   21.2x
+  "%f"               doubles near 1e-300                  19.7x   19.6x
+  "%f"               doubles near 1e+300 *                75.5x   63.6x
+  "%e"               doubles near 1e-300                  13.7x   11.0x
+  "%e"               doubles near 1e+300                  12.4x   10.0x
+  "%.320f"           doubles near 1e-300 *                69.1x   56.4x
   "%a"               random normalized doubles *           4.5x    2.9x
   "%.13a"            random normalized doubles             4.6x    3.3x
 
@@ -220,7 +269,7 @@ pinned core, using the same 4096-call batches of sampled inputs.
 
   snprintf format    Arguments                              x64   ARM64
   "%u:%s"            64-byte string, 16-byte buffer        2.2x    2.3x
-  "v=%u:%.3f"        length only (NULL, 0)                 4.7x    3.8x
+  "v=%u:%.3f"        length only (NULL, 0)                 4.9x    3.8x
 
 * Both outputs round-trip for these samples, but the text can differ.
   For %f, stb_sprintf pads with zeros after 18 significant digits
@@ -722,7 +771,7 @@ static unsigned stbsp__metric_divisor(unsigned fl)
    return (fl & STBSP__METRIC_1024) ? 1024u : 1000u;
 }
 
-// 'places' is the number of decimal places to be printed. A negative count keeps the magnitude.
+// 'places' is the number of decimal places to be printed.
 static STBSP__NOINLINE double stbsp__write_metric(char *OutSuffix, double value, unsigned fl, int places)
 {
    double const divisor = stbsp__metric_divisor(fl);
@@ -738,7 +787,7 @@ static STBSP__NOINLINE double stbsp__write_metric(char *OutSuffix, double value,
    }
    // A value that would round up to the divisor moves to the next unit: 999.96 prints as 1.0 k.
    limit = divisor - limit;
-   while (places >= 0 && scale < 4 && (value >= limit || value <= -limit))
+   while (scale < 4 && (value >= limit || value <= -limit))
    {
       value /= divisor;
       ++scale;
@@ -1379,10 +1428,10 @@ static STBSP__INLINE void stbsp__layout_real(StbspRealField *OutField, char *num
    {
       pr = 1;
    }
-   if ((fl & STBSP__METRIC_SUFFIX) && !bScientific)
+   if ((fl & STBSP__METRIC_SUFFIX) && !bScientific && !bGeneral)
    {
-      // %g keeps the original magnitude. An exponent takes the place of the suffix.
-      value = stbsp__write_metric(tail, value, fl, bGeneral ? -1 : pr);
+      // Only %f and the decimal integers take a metric suffix.
+      value = stbsp__write_metric(tail, value, fl, pr);
    }
    // %g counts significant digits, %e excludes its first digit, %f counts places.
    precision = bGeneral ? -pr : (bScientific ? -1 - pr : pr);
@@ -2009,9 +2058,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
             n64 = (stbsp__uintptr)va_arg(va, void *);
             if (!n64)
             {
-               // A null pointer is written as text, which a precision can shorten.
+               // A null pointer is written as text, whole and padded with spaces.
                s = (char *)"(nullptr)";
-               l = (pr >= 0 && pr < 9) ? (stbsp__uint32)pr : 9;
+               l = 9;
+               fl &= ~STBSP__LEADINGZERO;
                goto text;
             }
          }
