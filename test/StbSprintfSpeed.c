@@ -1,5 +1,8 @@
 // cc -O2 -std=c99 StbSprintfSpeed.c -lm -o speed  |  cl /O2 StbSprintfSpeed.c
 // --check only formats samples. Timings use the best batch over a per-row budget.
+// Every batch draws new inputs at random from its row's range: a branch predictor
+// learns a batch that repeats, or values that arrive in order, and then hides
+// the cost of each decision that depends on the value.
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -106,7 +109,15 @@ static int format_sample(Printer Print, char *Out, const Workload *Work, uint32_
         case PrintWide:
             return Print(Out, Work->Format, Work->Wide);
         case PrintDouble:
-            return Print(Out, Work->Format, Work->Real);
+        {
+            // Real gives the sign and the exponent. The index scatters the significand.
+            uint64_t Bits;
+            double Value;
+            memcpy(&Bits, &Work->Real, sizeof(Bits));
+            Bits = (Bits & ~((1ull << 52) - 1)) | ((Index * 0x9e3779b97f4a7c15ull) >> 12);
+            memcpy(&Value, &Bits, sizeof(Value));
+            return Print(Out, Work->Format, Value);
+        }
         case PrintFloat:
         {
             const uint32_t Bits = ((127u - 21u) << 23) + Index;
@@ -206,23 +217,33 @@ static void prepare_timing(void)
 
 static volatile unsigned Checksum;
 
+#define BATCH 4096
+
 static double measure(Printer Print, const Workload *Work, double Budget, int bFull)
 {
     char Buffer[4096];
-    const uint32_t Batch = 4096;
-    const uint32_t Step = bFull ? 1 : Work->Count / Batch;
+    static uint32_t Inputs[BATCH];
+    // Each printer starts from the same seed, so both are timed on the same batches.
+    uint32_t Random = 0x2545f491u;
     const double Start = read_seconds();
     double LastReport = Start;
     double Best = 1e30;
     uint32_t First = 0;
     for (;;)
     {
-        const uint32_t N = Work->Count - First < Batch ? Work->Count - First : Batch;
+        const uint32_t N = bFull && Work->Count - First < BATCH ? Work->Count - First : BATCH;
         unsigned Sum = 0;
+        for (uint32_t I = 0; I < N; ++I)
+        {
+            Random ^= Random << 13;
+            Random ^= Random >> 17;
+            Random ^= Random << 5;
+            Inputs[I] = bFull ? First + I : (uint32_t)(((uint64_t)Random * Work->Count) >> 32);
+        }
         const double Before = read_seconds();
         for (uint32_t I = 0; I < N; ++I)
         {
-            Sum += (unsigned)format_sample(Print, Buffer, Work, First + I * Step);
+            Sum += (unsigned)format_sample(Print, Buffer, Work, Inputs[I]);
         }
         const double Now = read_seconds();
         const double Ns = (Now - Before) * 1e9 / N;
