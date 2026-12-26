@@ -672,6 +672,19 @@ void TestRounding(TestCases &Tests)
     Tests.Expect("0.0|0.1|0.1", "%.1f|%.1f|%.1f", 0x1.9999999999999p-5, 0.05, 0.149);
     Tests.Expect("2.67|0.3|-0.00", "%.2f|%.1f|%.2f", 2.675, 0.35, -0.0049);
 
+    // One double rounds up to a power of ten at eighteen digits. The converter,
+    // called directly, still gives eighteen digits, whichever digit writer it has.
+    {
+        char Digits[32];
+        char const *Start;
+        unsigned Length;
+        int Position;
+        const int bNegative = stbsp__real_to_str(&Start, &Length, Digits, &Position, -1e153, 0);
+        Tests.Require(bNegative && Length == 18 && std::string(Start, Length) == "1" + std::string(17, '0') && Position == 154,
+                      "stbsp__real_to_str of -1e153");
+        Tests.Expect("-1.00000000000000000e+153|1e+153", "%.17e|%.18g", -1e153, 1e153);
+    }
+
     // At 10^19 the multiplier is exact, but the product can lie just above a tie.
     Tests.Expect("0.0000009536743164062|0.0625000000000001527", "%.19f|%.19f", 0x1p-20, 0x1.000000000000bp-4);
     Tests.Expect("1.100000000000000090000", "%.21f", 1.1);

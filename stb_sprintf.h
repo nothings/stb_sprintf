@@ -423,7 +423,7 @@ STBSP__PUBLICDEC void STB_SPRINTF_DECORATE(set_separators)(char comma, char peri
 // The converter writes digits backwards from here.
 #define STBSP__DIGIT_SPACE 32
 // Nonnegative precision counts decimal places; negative precision requests -precision significant digits.
-// The formatter is its one caller: in line, its three results stay in registers.
+// See CALLING THE NUMERIC CONVERTERS DIRECTLY. In line, its three results stay in registers.
 static STBSP__INLINE stbsp__int32 stbsp__real_to_str(char const **OutStart, stbsp__uint32 *OutLen, char *Out, int *OutDecimalPos, double value, int precision);
 static stbsp__int32 stbsp__real_to_parts(stbsp__uint64 *OutFraction, int *OutExponent, double value);
 #define STBSP__SPECIAL 0x7000
@@ -1402,11 +1402,14 @@ typedef struct
    int bGroupedZeros;
 } StbspRealField;
 
-// Lay out 'value' as conversion e, f or g (of either case) asks, in 'num',
-// which holds STBSP__DIGIT_SPACE bytes. A sign goes to 'lead', and an exponent
-// or a metric suffix to 'tail': each a length byte, then its text. 'pr' is the
-// precision of the format, negative for none. The formatter is the one caller
-// in this file, where the field stays in registers.
+// Lay out 'value' as conversion e, f or g (of either case) asks, in 'num'.
+// The digits end at num + STBSP__DIGIT_SPACE, and an exponent written after
+// them takes up to five bytes more. With a width, or a '+' or ' ' flag, the
+// sign goes to 'lead'. A metric suffix, or an exponent that zeros separate
+// from the digits, goes to 'tail'. Each is a length byte, then its text.
+// 'pr' is the precision of the format, negative for none, and 'fw' its width.
+// The formatter is the one caller in this file, where the field stays in
+// registers.
 static STBSP__INLINE void stbsp__layout_real(StbspRealField *OutField, char *num, char *lead, char *tail, double value, char conversion, stbsp__uint32 fl, stbsp__int32 pr, stbsp__int32 fw)
 {
    int const bGeneral = conversion == 'g' || conversion == 'G';
@@ -1495,8 +1498,6 @@ static STBSP__INLINE void stbsp__layout_real(StbspRealField *OutField, char *num
          // text is not read back to learn how long it is.
          char *const where = tz ? tail : s + l - 1;
          char const last = s[l - 1];
-         // The exponent takes the place of a metric suffix wherever it goes.
-         tail[0] = 0;
          n = stbsp__write_exponent(where, (char)('E' | (conversion & 32)), dp - 1, 2);
          s[l - 1] = last;
          l += tz ? 0 : n;
@@ -2642,6 +2643,14 @@ static STBSP__INLINE stbsp__int32 stbsp__real_to_str(char const **OutStart, stbs
       *OutStart = end - *OutLen;
    }
    else
+#else
+   // Rounding up can reach 10^18, the one value of nineteen digits. Give it
+   // eighteen, as every other value has at most.
+   if (whole >= stbsp__powten[18])
+   {
+      whole = stbsp__powten[17];
+      --power;
+   }
 #endif
    {
       *OutStart = stbsp__write_decimal(end, whole);
